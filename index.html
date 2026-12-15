@@ -9098,7 +9098,7 @@ Object.keys(tree).sort().forEach(l1Key => {
             return (AUTO_SUBTITLE.test(t) && rawData.length) ? buildScopeSubtitle(rawData, scopePreset) : t;
         }
 
-      function openSupabaseSaveModal() {
+        function openSupabaseSaveModal() {
             if (!hasUserPermission('supabaseSave')) {
                 showToast('คุณไม่มีสิทธิ์บันทึกขึ้นฐานข้อมูลและแชร์ลิงก์');
                 return;
@@ -9124,21 +9124,15 @@ Object.keys(tree).sort().forEach(l1Key => {
                 statusEl.textContent = `พร้อมบันทึกข้อมูลชุดปัจจุบันจำนวน ${filteredData.length} รายการ (รวมสีสันและเซลล์ซ่อน)`;
             }
 
-            // กำหนดค่าเริ่มต้นให้ติ๊กเฉพาะ KPI & Top 2 Hotspots, ตาราง Pivot และกราฟที่ 27
-            const defaultCheckedSections = new Set(['sb-chk-kpi', 'sb-chk-pivot']);
-            document.querySelectorAll('.sb-section-chk').forEach(chk => {
-                chk.checked = defaultCheckedSections.has(chk.id);
-            });
-
             const chartListEl = document.getElementById('sb-charts-checklist');
             if (chartListEl) {
                 const chartWidgets = [...document.querySelectorAll('[id^="widget-chart-"]')];
                 chartListEl.innerHTML = chartWidgets.map(w => {
-                    const isDefaultChecked = w.id === 'widget-chart-27';
+                    const isHidden = w.classList.contains('hidden');
                     const wTitle = w.querySelector('.widget-title')?.textContent?.trim() || w.id;
                     return `
                         <label class="flex items-center gap-2 bg-white p-1.5 rounded-lg border border-slate-200 cursor-pointer hover:bg-emerald-50/50">
-                            <input type="checkbox" value="${w.id}" ${isDefaultChecked ? 'checked' : ''} class="sb-chart-chk rounded text-emerald-600 shrink-0">
+                            <input type="checkbox" value="${w.id}" ${!isHidden ? 'checked' : ''} class="sb-chart-chk rounded text-emerald-600 shrink-0">
                             <span class="truncate text-slate-800" title="${wTitle}">${wTitle}</span>
                         </label>
                     `;
@@ -9148,275 +9142,1898 @@ Object.keys(tree).sort().forEach(l1Key => {
             document.getElementById('supabase-save-modal')?.classList.remove('hidden');
             if (typeof lucide !== 'undefined') lucide.createIcons();
         }
+
+        function closeSupabaseSaveModal() {
+            document.getElementById('supabase-save-modal')?.classList.add('hidden');
+        }
+
+        function toggleAllSbCheckboxes(checked) {
+            document.querySelectorAll('.sb-section-chk, .sb-chart-chk').forEach(chk => {
+                chk.checked = checked;
+            });
+        }
+
+        function buildInteractiveSnapshotPayload() {
+            const selectedCharts = [...document.querySelectorAll('.sb-chart-chk:checked')].map(c => c.value);
+            const editedTitles = {};
+            document.querySelectorAll('[id^="widget-"]').forEach(w => {
+                const tEl = w.querySelector('.widget-title');
+                if (tEl) editedTitles[w.id] = tEl.textContent.trim();
+            });
+
+            return {
+                version: '2.0',
+                savedAt: new Date().toISOString(),
+                sourceFile: currentFileName || 'uploaded_data.xlsx',
+                visibleSections: {
+                    kpi: document.getElementById('sb-chk-kpi')?.checked ?? true,
+                    pivot: document.getElementById('sb-chk-pivot')?.checked ?? true,
+                    heatmap: document.getElementById('sb-chk-heatmap')?.checked ?? true,
+                    ptc: document.getElementById('sb-chk-ptc')?.checked ?? true,
+                    custom: document.getElementById('sb-chk-custom')?.checked ?? true,
+                    incidentLog: document.getElementById('sb-chk-log')?.checked ?? true,
+                    charts: selectedCharts
+                },
+                uiState: {
+                    scopePreset,
+                    paretoMode,
+                    pareto3DMode,
+                    pivotColDim: document.getElementById('pivot-col-dim')?.value || 'severity',
+                    pivotHideLeafNums: document.getElementById('pivot-hide-leaf-nums')?.checked ?? true,
+                    expandedLevel1: [...expandedLevel1],
+                    expandedLevel2: [...expandedLevel2],
+                    selectedPivotLocations: [...selectedPivotLocations],
+                    heatmapRowDim: document.getElementById('heatmap-row-dim')?.value || 'stage',
+                    heatmapColDim: document.getElementById('heatmap-col-dim')?.value || 'severity',
+                    chart8CpmFilter: document.getElementById('chart8-cpm-filter')?.value || 'ALL',
+                    chart13CpmFilter: document.getElementById('chart13-cpm-filter')?.value || 'ALL',
+                    customChartConfigs: JSON.parse(JSON.stringify(customChartConfigs)),
+                    editedTitles
+                },
+                dataset: filteredData
             };
         }
-        return prevUpsert.call(this, u);
-    };
 
-    /* ================= 1.5) ระบบบันทึกและดูความเคลื่อนไหวผู้ใช้งาน (Activity Log) ================= */
-    const ACTIVITY_LOCAL_KEY = 'me_user_activity_logs_v1';
-    const ACTIVITY_LABELS = {
-        LOGIN: { label: 'เข้าสู่ระบบ', cls: 'bg-emerald-100 text-emerald-800' },
-        LOGOUT: { label: 'ออกจากระบบ', cls: 'bg-slate-200 text-slate-800' },
-        LOGIN_FAIL: { label: 'เข้าสู่ระบบไม่สำเร็จ', cls: 'bg-rose-100 text-rose-800' },
-        LOGIN_BLOCKED: { label: 'ติดยืนยันอีเมล', cls: 'bg-amber-100 text-amber-800' },
-        REGISTER: { label: 'สมัครสมาชิกใหม่', cls: 'bg-sky-100 text-sky-800' },
-        VERIFY_SENT: { label: 'ส่งอีเมลยืนยัน', cls: 'bg-indigo-100 text-indigo-800' },
-        EMAIL_VERIFIED: { label: 'ยืนยันอีเมลสำเร็จ', cls: 'bg-teal-100 text-teal-800' },
-        ADMIN_VERIFY_EMAIL: { label: 'Admin ยืนยันอีเมลให้', cls: 'bg-purple-100 text-purple-800' },
-        RESET_REQUEST: { label: 'ขอตั้งรหัสผ่านใหม่', cls: 'bg-amber-100 text-amber-800' },
-        PASSWORD_RESET: { label: 'ตั้งรหัสผ่านใหม่สำเร็จ', cls: 'bg-emerald-100 text-emerald-800' },
-        UPLOAD_EXCEL: { label: 'อัปโหลดไฟล์ Excel', cls: 'bg-blue-100 text-blue-800' },
-        SAVE_SNAPSHOT: { label: 'บันทึกรายงาน/แชร์ลิงก์', cls: 'bg-emerald-100 text-emerald-800' },
-        DELETE_REPORT: { label: 'ลบรายงานในคลัง', cls: 'bg-rose-100 text-rose-800' },
-        VIEW_ARCHIVE: { label: 'เปิดดูคลังข้อมูลออนไลน์', cls: 'bg-teal-100 text-teal-800' },
-        ADMIN_USER_UPDATE: { label: 'Admin แก้ไขข้อมูล/สิทธิ์ผู้ใช้', cls: 'bg-indigo-100 text-indigo-800' }
-    };
+        async function submitSnapshotToSupabase() {
+            const cfg = getSupabaseConfig();
+            if (!cfg.isReady) {
+                document.getElementById('supabase-config-details')?.setAttribute('open', 'true');
+                showToast('กรุณากรอก Supabase Project URL และ Anon Key ก่อนบันทึก');
+                return;
+            }
 
-    function getLocalActivityLogs() {
-        try {
-            const arr = JSON.parse(localStorage.getItem(ACTIVITY_LOCAL_KEY) || '[]');
-            return Array.isArray(arr) ? arr : [];
-        } catch (e) { return []; }
-    }
+            const title = (document.getElementById('sb-report-title')?.value || '').trim();
+            if (!title) {
+                showToast('กรุณาระบุชื่อรายงานก่อนบันทึก');
+                return;
+            }
 
-    function saveLocalActivityLogs(arr) {
-        try {
-            localStorage.setItem(ACTIVITY_LOCAL_KEY, JSON.stringify((arr || []).slice(0, 300)));
-        } catch (e) {}
-    }
+            const btn = document.getElementById('btn-sb-submit');
+            const statusEl = document.getElementById('sb-save-status-text');
+            if (btn) btn.disabled = true;
+            if (statusEl) statusEl.textContent = 'กำลังส่งข้อมูล รูปแบบสี และโครงสร้างเซลล์ขึ้นฐานข้อมูล...';
 
-    window.logActivity = async function (eventType, detail = '', actorOverride = null) {
-        try {
-            const actor = actorOverride || currentLoggedInUser || { username: 'guest', full_name: 'ผู้เยี่ยมชม', role: 'guest' };
-            const entry = {
-                id: 'act_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6),
-                username: String(actor.username || 'guest'),
-                full_name: String(actor.full_name || actor.username || 'ไม่ระบุชื่อ'),
-                email: getEmail(actor) || '',
-                role: String(actor.role || 'user'),
-                event_type: String(eventType || 'ACTION'),
-                detail: String(detail || ''),
-                created_at: new Date().toISOString()
-            };
+            try {
+                const reportId = 'me_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 7);
+                const payload = buildInteractiveSnapshotPayload();
 
-            const localLogs = getLocalActivityLogs();
-            localLogs.unshift(entry);
-            saveLocalActivityLogs(localLogs);
+                const total = filteredData.length;
+                const ab = filteredData.filter(d => ['A', 'B'].includes((d.severity || '').toUpperCase())).length;
+                const c = filteredData.filter(d => (d.severity || '').toUpperCase() === 'C').length;
+                const dCnt = filteredData.filter(d => (d.severity || '').toUpperCase() === 'D').length;
+                const ei = filteredData.filter(d => ['E', 'F', 'G', 'H', 'I'].includes((d.severity || '').toUpperCase())).length;
 
-            // ซิงก์ขึ้น Supabase (เก็บในตาราง me_app_users ด้วย prefix __actlog__ เพื่อไม่ต้องสร้างตารางเพิ่ม)
-            const cfg = typeof getSupabaseConfig === 'function' ? getSupabaseConfig() : null;
-            if (cfg && cfg.isReady) {
-                fetch(`${cfg.url}/rest/v1/me_app_users`, {
+                const record = {
+                    id: reportId,
+                    title,
+                    subtitle: (document.getElementById('sb-report-subtitle')?.value || '').trim(),
+                    source_file: currentFileName || 'data.xlsx',
+                    total_cases: total,
+                    summary_stats: { total, ab, c, d: dCnt, ei },
+                    snapshot_payload: payload
+                };
+
+                const res = await fetch(`${cfg.url}/rest/v1/me_published_reports`, {
+                    method: 'POST',
+                    headers: sbAuthHeaders(cfg, { 'Content-Type': 'application/json', 'Prefer': 'return=minimal' }),
+                    body: JSON.stringify(record)
+                });
+
+                if (!res.ok) {
+                    const errTxt = await res.text();
+                    throw new Error(errTxt || `HTTP ${res.status}`);
+                }
+
+                const baseUrl = window.location.href.split('?')[0];
+                const shareUrl = `${baseUrl}?view=${reportId}`;
+                const shareInput = document.getElementById('sb-generated-share-url');
+                if (shareInput) shareInput.value = shareUrl;
+                document.getElementById('sb-share-result-box')?.classList.remove('hidden');
+
+                if (statusEl) statusEl.innerHTML = `<span class="text-emerald-700">✓ บันทึกสำเร็จ! รหัสรายงาน: ${reportId}</span>`;
+                showToast('บันทึกผลวิเคราะห์ขึ้นฐานข้อมูลเรียบร้อยแล้ว');
+            } catch (err) {
+                console.error(err);
+                const msgStr = String(err?.message || err || '');
+                if (msgStr.includes('42501') || msgStr.includes('permission denied')) {
+                    document.getElementById('supabase-config-details')?.setAttribute('open', 'true');
+                    if (statusEl) {
+                        statusEl.innerHTML = `<span class="text-rose-600 font-bold">ติดสิทธิ์ Supabase (42501): กรุณากด "คัดลอก SQL" ด้านบน แล้วนำไปวางกด Run ใน Supabase &gt; SQL Editor ก่อนครับ</span>`;
+                    }
+                } else {
+                    if (statusEl) statusEl.innerHTML = `<span class="text-rose-600">บันทึกไม่สำเร็จ: ตรวจสอบ URL/Key หรือรันคำสั่ง SQL สร้างตารางก่อน</span>`;
+                }
+                showToast('เกิดข้อผิดพลาดในการส่งข้อมูลไปยัง Supabase');
+            } finally {
+                if (btn) btn.disabled = false;
+            }
+        }
+
+        function copyGeneratedSbLink() {
+            const input = document.getElementById('sb-generated-share-url');
+            if (!input || !input.value) return;
+            safeCopyTextToClipboard(input.value, 'คัดลอกลิงก์แชร์สาธารณะเรียบร้อยแล้ว ส่งให้ผู้อื่นเปิดดูได้ทันที');
+        }
+
+        function copyCurrentShareLink() {
+            const baseUrl = window.location.href.split('?')[0];
+            const shareUrl = currentViewedReportId && !window.location.href.includes('view=')
+                ? `${baseUrl}?view=${encodeURIComponent(currentViewedReportId)}`
+                : window.location.href;
+            safeCopyTextToClipboard(shareUrl, 'คัดลอกลิงก์รายงานปัจจุบันเรียบร้อยแล้ว');
+        }
+
+        function copyCurrentShareLink() {
+            const baseUrl = window.location.href.split('?')[0];
+            const shareUrl = currentViewedReportId && !window.location.href.includes('view=')
+                ? `${baseUrl}?view=${encodeURIComponent(currentViewedReportId)}`
+                : window.location.href;
+            navigator.clipboard.writeText(shareUrl).then(() => {
+                showToast('คัดลอกลิงก์รายงานปัจจุบันเรียบร้อยแล้ว');
+            });
+        }
+
+        // --- ARCHIVE BROWSER & SHARED REPORT LOADER ---
+        function toggleArchiveConfigPanel(forceOpen) {
+             if (!currentLoggedInUser || currentLoggedInUser.role !== 'admin') return;
+            const panel = document.getElementById('sb-archive-config-panel');
+            if (!panel) return;
+            const cfg = getSupabaseConfig();
+            const uIn = document.getElementById('sb-archive-url-input');
+            const kIn = document.getElementById('sb-archive-key-input');
+            if (uIn) uIn.value = cfg.url;
+            if (kIn) kIn.value = cfg.key;
+            if (typeof forceOpen === 'boolean') panel.classList.toggle('hidden', !forceOpen);
+            else panel.classList.toggle('hidden');
+        }
+
+        function syncArchiveSupabaseConfig() {
+            const rawUrl = (document.getElementById('sb-archive-url-input')?.value || '').trim();
+            const matchDomain = rawUrl.match(/^(https?:\/\/[a-z0-9-]+\.supabase\.co)/i);
+            const cleanUrl = matchDomain ? matchDomain[1] : rawUrl.replace(/\/rest\/v1.*$/i, '').replace(/\/+$/, '');
+            const key = (document.getElementById('sb-archive-key-input')?.value || '').trim();
+            localStorage.setItem('me_sb_url', cleanUrl);
+            localStorage.setItem('me_sb_anon_key', key);
+            initSupabaseFromLocalStorage();
+        }
+
+        function openSupabaseArchiveModal() {
+            if (!hasUserPermission('supabaseArchive')) {
+                showToast('คุณไม่มีสิทธิ์เข้าดูคลังรายงานออนไลน์');
+                return;
+            }
+            const modal = document.getElementById('supabase-archive-modal');
+            if (!modal) return;
+            modal.classList.remove('hidden');
+            const cfg = getSupabaseConfig();
+            toggleArchiveConfigPanel(!cfg.isReady);
+            fetchSupabaseArchiveList();
+            if (typeof lucide !== 'undefined') lucide.createIcons();
+        }
+
+        function closeSupabaseArchiveModal() {
+            document.getElementById('supabase-archive-modal')?.classList.add('hidden');
+        }
+
+        async function fetchSupabaseArchiveList() {
+            const container = document.getElementById('sb-archive-list-container');
+            const cfg = getSupabaseConfig();
+            if (!cfg.isReady) {
+                toggleArchiveConfigPanel(true);
+                if (container) {
+                    container.innerHTML = `
+                        <div class="text-center py-8 space-y-2">
+                            <p class="text-slate-700 font-bold">ยังไม่ได้ตั้งค่าการเชื่อมต่อฐานข้อมูล Supabase</p>
+                            <p class="text-slate-500">กรุณาวาง <strong>Supabase Project URL</strong> และ <strong>Anon Public Key</strong> ในช่องตั้งค่าด้านบน แล้วกด "บันทึกและโหลดรายการ"</p>
+                        </div>
+                    `;
+                }
+                return;
+            }
+
+            if (container) container.innerHTML = `<div class="text-center py-10 text-slate-400">กำลังดึงรายการรายงานจากฐานข้อมูล...</div>`;
+
+            try {
+                const res = await fetch(`${cfg.url}/rest/v1/me_published_reports?select=id,title,subtitle,source_file,total_cases,summary_stats,created_at&order=created_at.desc&limit=100`, {
+                    headers: sbAuthHeaders(cfg)
+                });
+                if (!res.ok) {
+                    const errDetail = await res.text();
+                    throw new Error(`HTTP ${res.status}: ${errDetail}`);
+                }
+                sbArchiveCache = await res.json();
+                renderSupabaseArchiveList(sbArchiveCache);
+            } catch (err) {
+                console.error(err);
+                toggleArchiveConfigPanel(true);
+                if (container) {
+                    container.innerHTML = `
+                        <div class="text-center py-8 space-y-2">
+                            <p class="text-rose-600 font-bold">ไม่สามารถดึงข้อมูลได้ (${escapeOnePageHtml(err.message || 'Connection Error')})</p>
+                            <p class="text-slate-500">กรุณาตรวจสอบว่าวาง Project URL / Anon Key ถูกต้อง และได้รันคำสั่ง SQL เปิดสิทธิ์ <code>GRANT SELECT ON public.me_published_reports TO anon;</code> ใน Supabase แล้ว</p>
+                        </div>
+                    `;
+                }
+            }
+        }
+
+        function filterSupabaseArchiveList() {
+            const q = (document.getElementById('sb-archive-search')?.value || '').toLowerCase().trim();
+            const filtered = sbArchiveCache.filter(item =>
+                `${item.title} ${item.subtitle} ${item.source_file} ${item.id}`.toLowerCase().includes(q)
+            );
+            renderSupabaseArchiveList(filtered);
+        }
+
+        function renderSupabaseArchiveList(items) {
+            const container = document.getElementById('sb-archive-list-container');
+            if (!container) return;
+
+            if (!items || items.length === 0) {
+                container.innerHTML = `<div class="text-center py-10 text-slate-400">ยังไม่มีรายการผลวิเคราะห์ที่บันทึกไว้ในฐานข้อมูล</div>`;
+                return;
+            }
+
+            const canDelete = hasUserPermission('supabaseDelete');
+
+            container.innerHTML = items.map(item => {
+                const st = item.summary_stats || {};
+                const dtStr = item.created_at ? new Date(item.created_at).toLocaleString('th-TH') : '-';
+                return `
+                    <div class="border border-slate-200 hover:border-teal-400 bg-white rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-xs transition-all">
+                        <div class="space-y-1">
+                            <div class="flex flex-wrap items-center gap-2">
+                                <span class="px-2 py-0.5 text-[10px] font-bold bg-teal-100 text-teal-900 rounded">ทั้งหมด ${item.total_cases || 0} เคส</span>
+                                <h4 class="font-bold text-slate-900 text-sm">${escapeOnePageHtml(item.title)}</h4>
+                            </div>
+                            <p class="text-[11px] text-slate-500">${escapeOnePageHtml(item.subtitle || '')} • ไฟล์: ${escapeOnePageHtml(item.source_file || '-')} • บันทึกเมื่อ ${dtStr}</p>
+                            <div class="flex flex-wrap gap-1.5 pt-1 text-[10px] font-bold">
+                                <span class="px-2 py-0.5 rounded bg-sky-50 text-sky-700 border border-sky-200">Near Miss (A-B): ${st.ab ?? '-'}</span>
+                                <span class="px-2 py-0.5 rounded bg-amber-50 text-amber-700 border border-amber-200">ระดับ C: ${st.c ?? '-'}</span>
+                                <span class="px-2 py-0.5 rounded bg-orange-50 text-orange-700 border border-orange-200">ระดับ D: ${st.d ?? '-'}</span>
+                                <span class="px-2 py-0.5 rounded bg-rose-50 text-rose-700 border border-rose-200">Harm (E-I): ${st.ei ?? '-'}</span>
+                            </div>
+                        </div>
+                        <div class="flex items-center gap-2 shrink-0">
+                            ${canDelete ? `<button onclick="deleteSupabaseReport('${item.id}')" class="px-3 py-2 text-xs font-semibold text-rose-700 bg-rose-50 hover:bg-rose-100 rounded-xl border border-rose-200">🗑 ลบ</button>` : ''}
+                            <button onclick="copySpecificReportUrl('${item.id}')" class="px-3 py-2 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-xl border border-slate-200">คัดลอกลิงก์</button>
+                            <button onclick="closeSupabaseArchiveModal(); openSharedReportViewer('${item.id}');" class="px-4 py-2 text-xs font-bold text-white bg-teal-700 hover:bg-teal-800 rounded-xl shadow-sm">เปิดดูรายงานนี้</button>
+                        </div>
+                    </div>
+                `;
+            }).join('');
+        }
+
+        function copySpecificReportUrl(reportId) {
+            const baseUrl = window.location.href.split('?')[0];
+            const shareUrl = `${baseUrl}?view=${reportId}`;
+            safeCopyTextToClipboard(shareUrl, 'คัดลอกลิงก์แชร์รายงานนี้เรียบร้อยแล้ว');
+        }
+
+        async function loadSharedReportFromSupabase(reportId) {
+            const cfg = getSupabaseConfig();
+            if (!cfg.isReady) {
+                showToast('กรุณาตั้งค่า Supabase URL และ Anon Key เพื่อเปิดดูรายงานออนไลน์');
+                return;
+            }
+
+            showToast('กำลังโหลดข้อมูลและรูปแบบกราฟจากฐานข้อมูล...');
+            try {
+                const res = await fetch(`${cfg.url}/rest/v1/me_published_reports?id=eq.${encodeURIComponent(reportId)}&select=*`, {
+                    headers: sbAuthHeaders(cfg)
+                });
+                if (!res.ok) throw new Error(`HTTP ${res.status}`);
+                const rows = await res.json();
+                if (!rows || rows.length === 0) {
+                    showToast('ไม่พบข้อมูลรายงานรหัสนี้ในฐานข้อมูล'); viewerFail('ไม่พบรายงานรหัสนี้ในฐานข้อมูล');
+                    return;
+                }
+
+                const record = rows[0];
+                const snap = record.snapshot_payload || {};
+                const ui = snap.uiState || {};
+                const vis = snap.visibleSections || {};
+
+                rawData = Array.isArray(snap.dataset) ? snap.dataset : [];
+                filteredData = [...rawData];
+                currentFileName = snap.sourceFile || record.source_file || 'Database Snapshot';
+                isSharedViewerMode = true;
+
+                safeUpdateBrowserUrl(reportId);
+
+                scopePreset = ui.scopePreset || 'RAW_ALL';
+                paretoMode = ui.paretoMode || 'TOP';
+                pareto3DMode = ui.pareto3DMode || 'TOP';
+                expandedLevel1 = new Set(ui.expandedLevel1 || []);
+                expandedLevel2 = new Set(ui.expandedLevel2 || []);
+                selectedPivotLocations = new Set(ui.selectedPivotLocations || rawData.map(d => d.clinic || '(blank)'));
+                pivotInitialized = true;
+                customChartConfigs = Array.isArray(ui.customChartConfigs) ? ui.customChartConfigs : [];
+
+                if (document.getElementById('pivot-col-dim') && ui.pivotColDim) {
+                    document.getElementById('pivot-col-dim').value = ui.pivotColDim;
+                }
+                if (document.getElementById('pivot-hide-leaf-nums') && typeof ui.pivotHideLeafNums === 'boolean') {
+                    document.getElementById('pivot-hide-leaf-nums').checked = ui.pivotHideLeafNums;
+                }
+                if (document.getElementById('heatmap-row-dim') && ui.heatmapRowDim) {
+                    document.getElementById('heatmap-row-dim').value = ui.heatmapRowDim;
+                }
+                if (document.getElementById('heatmap-col-dim') && ui.heatmapColDim) {
+                    document.getElementById('heatmap-col-dim').value = ui.heatmapColDim;
+                }
+
+                if (ui.editedTitles) {
+                    Object.entries(ui.editedTitles).forEach(([wId, txt]) => {
+                        const tEl = document.getElementById(wId)?.querySelector('.widget-title');
+                        if (tEl && txt) tEl.textContent = txt;
+                    });
+                }
+
+                document.getElementById('empty-state-landing')?.classList.add('hidden');
+                document.getElementById('dashboard-workspace')?.classList.remove('hidden');
+                document.getElementById('shared-viewer-banner')?.classList.remove('hidden');
+
+                const setElText = (id, txt) => { const el = document.getElementById(id); if (el) el.textContent = txt; };
+                setElText('shared-viewer-title', record.title || 'รายงานจากฐานข้อมูล');
+                setElText('shared-viewer-meta', `• ${record.subtitle || ''} (${rawData.length} รายการ)`);
+                setElText('file-name-display', `รายงานออนไลน์: ${record.title}`);
+                setElText('data-source-badge', `โหลดจากฐานข้อมูล (${rawData.length} รายการ)`);
+                setElText('data-summary-text', `บันทึกเมื่อ ${new Date(record.created_at).toLocaleString('th-TH')}`);
+                setElText('filter-count-pill', `กำลังแสดง ${filteredData.length} รายการ`);
+
+                ['btn-top-onepage', 'btn-top-excel', 'btn-top-print'].forEach(id => {
+                    document.getElementById(id)?.classList.remove('hidden');
+                });
+
+                document.getElementById('widget-kpi-section')?.classList.toggle('hidden', vis.kpi === false);
+                document.getElementById('tab-btn-2')?.classList.toggle('hidden', vis.pivot === false);
+                document.getElementById('tab-btn-3')?.classList.toggle('hidden', vis.heatmap === false);
+                document.getElementById('tab-btn-4')?.classList.toggle('hidden', vis.ptc === false);
+                document.getElementById('tab-btn-5')?.classList.toggle('hidden', vis.custom === false);
+
+                if (Array.isArray(vis.charts)) {
+                    const allowedSet = new Set(vis.charts);
+                    document.querySelectorAll('[id^="widget-chart-"]').forEach(w => {
+                        w.classList.toggle('hidden', !allowedSet.has(w.id));
+                    });
+                }
+
+                populateDynamicDropdowns();
+                updateKPIs();
+                renderPriorityCards();
+                initPivotLocationFilter();
+                renderPivotTable();
+                renderCharts();
+                renderInteractiveHeatmap();
+                renderPTCRecommendations();
+                renderCustomChartsGrid();
+                renderTable();
+                switchMainTab(1);
+
+                enterViewerMode(record, vis, ui);
+            } catch (err) {
+                console.error(err);
+                showToast('เกิดข้อผิดพลาดในการโหลดรายงานจากฐานข้อมูล'); viewerFail('ไม่สามารถโหลดรายงานได้');
+            }
+        }
+
+        let _pendingDeleteReportId = null;
+        let _pendingDeleteCloseViewer = false;
+
+        function deleteSupabaseReport(reportId, closeViewerAfter = false) {
+            if (!hasUserPermission('supabaseDelete')) {
+                showToast('คุณไม่มีสิทธิ์ลบรายงานออกจากฐานข้อมูล');
+                return;
+            }
+            const cfg = getSupabaseConfig();
+            if (!cfg.isReady) {
+                showToast('ยังไม่ได้ตั้งค่า Supabase');
+                return;
+            }
+            const item = sbArchiveCache.find(x => x.id === reportId);
+            const name = item?.title || reportId;
+            _pendingDeleteReportId = reportId;
+            _pendingDeleteCloseViewer = Boolean(closeViewerAfter);
+
+            const descEl = document.getElementById('sb-confirm-delete-desc');
+            if (descEl) {
+                descEl.innerHTML = `ต้องการลบรายงาน <strong class="text-slate-900">"${escapeOnePageHtml(name)}"</strong> ออกจากฐานข้อมูลถาวรหรือไม่?<br><span class="text-rose-600">ลบแล้วกู้คืนไม่ได้ และลิงก์แชร์จะเปิดไม่ได้อีก</span>`;
+            }
+            document.getElementById('sb-confirm-delete-modal')?.classList.remove('hidden');
+            if (typeof lucide !== 'undefined') lucide.createIcons();
+        }
+
+        function cancelSupabaseDeleteModal() {
+            _pendingDeleteReportId = null;
+            _pendingDeleteCloseViewer = false;
+            document.getElementById('sb-confirm-delete-modal')?.classList.add('hidden');
+        }
+
+        async function executeConfirmedSupabaseDelete() {
+            const reportId = _pendingDeleteReportId;
+            const shouldCloseViewer = _pendingDeleteCloseViewer;
+            cancelSupabaseDeleteModal();
+            if (!reportId) return;
+
+            const cfg = getSupabaseConfig();
+            if (!cfg.isReady) {
+                showToast('ยังไม่ได้ตั้งค่า Supabase');
+                return;
+            }
+
+            try {
+                const res = await fetch(`${cfg.url}/rest/v1/me_published_reports?id=eq.${encodeURIComponent(reportId)}`, {
+                    method: 'DELETE',
+                    headers: sbAuthHeaders(cfg, { 'Prefer': 'return=representation' })
+                });
+                if (!res.ok) throw new Error(`HTTP ${res.status}: ${await res.text()}`);
+                const deleted = await res.json();
+                if (!Array.isArray(deleted) || deleted.length === 0) {
+                    showToast('ลบไม่สำเร็จ: ยังไม่มีสิทธิ์ลบ กรุณารัน SQL เพิ่ม Delete policy ใน Supabase');
+                    return;
+                }
+                sbArchiveCache = sbArchiveCache.filter(x => x.id !== reportId);
+                filterSupabaseArchiveList();
+                showToast('ลบรายงานออกจากฐานข้อมูลเรียบร้อยแล้ว');
+                if (shouldCloseViewer) exitSharedViewerMode();
+            } catch (err) {
+                console.error(err);
+                showToast('เกิดข้อผิดพลาดในการลบ: ' + (err.message || '').slice(0, 80));
+            }
+        }
+
+        function deleteCurrentSharedReport() {
+            if (!currentViewedReportId) return;
+            deleteSupabaseReport(currentViewedReportId, true);
+        }
+
+       function exitSharedViewerMode() {
+            isSharedViewerMode = false;
+            document.documentElement.classList.remove('viewer-mode', 'viewer-loading');
+            safeUpdateBrowserUrl(null);
+            document.getElementById('shared-viewer-banner')?.classList.add('hidden');
+            [1, 2, 3, 4, 5].forEach(n => document.getElementById(`tab-btn-${n}`)?.classList.remove('hidden'));
+            document.querySelectorAll('[id^="widget-"]').forEach(w => w.classList.remove('hidden'));
+            if (!currentLoggedInUser) {
+                showAuthGateScreen();
+            } else {
+                clearAllData();
+                applyUserPermissionsToUI();
+            }
+        }
+
+       function returnFromViewerToWorkspace() {
+            const wasSharedLink = isSharedViewerMode || Boolean(currentViewedReportId) || /[?&]view=/.test(window.location.search);
+            isSharedViewerMode = false;
+            document.documentElement.classList.remove('viewer-mode', 'viewer-loading');
+            safeUpdateBrowserUrl(null);
+            document.getElementById('shared-viewer-banner')?.classList.add('hidden');
+            [1, 2, 3, 4, 5].forEach(n => document.getElementById(`tab-btn-${n}`)?.classList.remove('hidden'));
+            document.querySelectorAll('[id^="widget-"]').forEach(w => w.classList.remove('hidden'));
+
+            if (!currentLoggedInUser) {
+                try {
+                    const savedSession = JSON.parse(sessionStorage.getItem('me_active_session_user') || 'null');
+                    if (savedSession && savedSession.username) {
+                        currentLoggedInUser = savedSession;
+                    }
+                } catch (e) {}
+            }
+
+            if (!currentLoggedInUser && wasSharedLink) {
+                isGuestFromSharedLink = true;
+            } else if (currentLoggedInUser) {
+                isGuestFromSharedLink = false;
+            }
+
+            if (currentLoggedInUser && currentLoggedInUser.role === 'admin') {
+                currentLoggedInUser.permissions = { ...ADMIN_FULL_PERMISSIONS };
+            }
+
+            hideAuthGateScreen();
+            clearAllData();
+            applyUserPermissionsToUI();
+            applySavedAppThemeToDOM();
+
+            document.getElementById('dashboard-workspace')?.classList.add('hidden');
+            document.getElementById('empty-state-landing')?.classList.remove('hidden');
+            if (typeof lucide !== 'undefined') lucide.createIcons();
+            showToast(isGuestFromSharedLink ? 'ย้อนกลับสู่หน้าวิเคราะห์ข้อมูล (กดปุ่มใดๆ เพื่อเข้าสู่ระบบ)' : 'ย้อนกลับสู่หน้าพร้อมวิเคราะห์ข้อมูลความคลาดเคลื่อนทางยาแล้ว');
+        }
+        // --- 13. AUTHENTICATION & USER PERMISSIONS ENGINE ---
+        const DEFAULT_USER_PERMISSIONS = {
+            supabaseArchive: true,     // สิทธิ์พื้นฐานสำหรับผู้สมัครสมาชิกใหม่: เข้าดูคลังข้อมูลออนไลน์เท่านั้น
+            uploadAndRead: false,      // อัปโหลดไฟล์ Excel เพื่อประมวลผล (ต้องเพิ่มสิทธิ์โดย Admin)
+            editWidgets: false,        // แก้ไขหัวข้อ / ซ่อน / ลบการ์ดกราฟ
+            customCharts: false,       // สร้างกราฟวิเคราะห์เอง (Tab 5)
+            onePageReport: false,      // สร้าง One-Page นำเสนอ
+            exportReport: false,       // ส่งออก Excel / พิมพ์ / บันทึกรูปกราฟ
+            supabaseSave: false,       // บันทึกขึ้นฐานข้อมูลและแชร์ลิงก์
+            supabaseDelete: false      // ลบรายงานออกจากฐานข้อมูล
+        };
+
+        const ADMIN_FULL_PERMISSIONS = {
+            supabaseArchive: true,
+            uploadAndRead: true,
+            editWidgets: true,
+            customCharts: true,
+            onePageReport: true,
+            exportReport: true,
+            supabaseSave: true,
+            supabaseDelete: true
+        };
+
+        const PERMISSION_CATALOG = [
+            { key: 'supabaseArchive', label: 'เข้าดูคลังข้อมูลออนไลน์ (สิทธิ์พื้นฐาน)' },
+            { key: 'uploadAndRead', label: 'อัปโหลดไฟล์ Excel เพื่อวิเคราะห์ผล' },
+            { key: 'editWidgets', label: 'แก้ไขหัวข้อ / ซ่อน / ลบกราฟ' },
+            { key: 'customCharts', label: 'สร้างกราฟวิเคราะห์เอง (Tab 5)' },
+            { key: 'onePageReport', label: 'สร้างรายงาน One-Page นำเสนอ' },
+            { key: 'exportReport', label: 'ส่งออก Excel / พิมพ์ / ดาวน์โหลดรูปภาพ' },
+            { key: 'supabaseSave', label: 'บันทึกขึ้นฐานข้อมูล & แชร์ลิงก์' },
+            { key: 'supabaseDelete', label: 'ลบรายงานในฐานข้อมูล' }
+        ];
+
+      let currentLoggedInUser = null;
+        let usersDirectoryCache = [];
+        let isGuestFromSharedLink = false;
+
+        function requireLoginIfGuestAction(event) {
+            if (!isGuestFromSharedLink || currentLoggedInUser || isSharedViewerMode) return false;
+            const target = event?.target?.closest('button, a, [role="button"]');
+            if (!target) return false;
+            if (target.closest('#auth-gate-screen') || target.closest('#toast-box')) return false;
+            event.preventDefault();
+            event.stopPropagation();
+            showAuthGateScreen();
+            showToast('กรุณาเข้าสู่ระบบ (Login) ก่อนใช้งานส่วนนี้');
+            return true;
+        }
+
+        document.addEventListener('click', (e) => {
+            requireLoginIfGuestAction(e);
+        }, true);
+
+        function getLocalUsersStore() {
+            let users = [];
+            try {
+                users = JSON.parse(localStorage.getItem('me_local_users_v1') || '[]');
+            } catch (e) { users = []; }
+            if (!Array.isArray(users) || !users.some(u => u.username === 'admin')) {
+                const defaultAdmin = {
+                    username: 'admin',
+                    password: 'admin1234',
+                    full_name: 'ผู้ดูแลระบบหลัก (Admin)',
+                    role: 'admin',
+                    permissions: { ...ADMIN_FULL_PERMISSIONS }
+                };
+                users = [defaultAdmin, ...(Array.isArray(users) ? users.filter(u => u.username !== 'admin') : [])];
+                localStorage.setItem('me_local_users_v1', JSON.stringify(users));
+            }
+            return users;
+        }
+
+        function saveLocalUsersStore(users) {
+            localStorage.setItem('me_local_users_v1', JSON.stringify(users));
+        }
+
+        function hasUserPermission(permKey) {
+            if (isSharedViewerMode) return true; // หน้าแชร์ลิงก์ดูได้ทุกคน
+            if (!currentLoggedInUser) return false;
+            if (currentLoggedInUser.role === 'admin') return true;
+            return Boolean(currentLoggedInUser.permissions && currentLoggedInUser.permissions[permKey]);
+        }
+
+        function applyUserPermissionsToUI() {
+            if (isSharedViewerMode) return;
+            const root = document.documentElement;
+            const user = currentLoggedInUser;
+            const badge = document.getElementById('header-user-badge');
+            const nameEl = document.getElementById('header-user-name');
+            const roleEl = document.getElementById('header-user-role');
+            const adminBtn = document.getElementById('btn-admin-users');
+            const logoutBtn = document.getElementById('btn-top-logout');
+
+            if (!user) {
+                badge?.classList.add('hidden');
+                adminBtn?.classList.add('hidden');
+                logoutBtn?.classList.add('hidden');
+                return;
+            }
+
+            badge?.classList.remove('hidden');
+            logoutBtn?.classList.remove('hidden');
+            if (nameEl) nameEl.textContent = user.full_name || user.username;
+            if (roleEl) {
+                const isAdm = user.role === 'admin';
+                roleEl.textContent = isAdm ? 'ADMIN' : 'USER';
+                roleEl.className = isAdm
+                    ? 'px-1.5 py-0.2 text-[10px] font-extrabold rounded bg-indigo-600 text-white'
+                    : 'px-1.5 py-0.2 text-[10px] font-bold rounded bg-sky-100 text-sky-800';
+            }
+            adminBtn?.classList.toggle('hidden', user.role !== 'admin');
+            document.getElementById('btn-admin-theme')?.classList.toggle('hidden', user.role !== 'admin');
+
+            root.classList.toggle('perm-no-edit-widgets', !hasUserPermission('editWidgets'));
+            root.classList.toggle('perm-no-custom-charts', !hasUserPermission('customCharts'));
+            root.classList.toggle('perm-no-onepage', !hasUserPermission('onePageReport'));
+            root.classList.toggle('perm-no-export', !hasUserPermission('exportReport'));
+            root.classList.toggle('perm-no-supabase-save', !hasUserPermission('supabaseSave'));
+            root.classList.toggle('perm-no-supabase-archive', !hasUserPermission('supabaseArchive'));
+            root.classList.toggle('perm-no-admin', user.role !== 'admin');
+            const canUpload = hasUserPermission('uploadAndRead');
+            document.getElementById('btn-top-upload')?.classList.toggle('hidden', !canUpload);
+            document.getElementById('btn-landing-upload')?.classList.toggle('hidden', !canUpload);
+            const landingDesc = document.getElementById('landing-desc-text');
+            if (landingDesc) {
+                landingDesc.innerHTML = canUpload
+                    ? `กรุณาอัปโหลดไฟล์ Excel (<code class="px-1.5 py-0.5 bg-slate-100 border border-slate-200 rounded text-slate-800 font-semibold">.xlsx</code>, <code class="px-1.5 py-0.5 bg-slate-100 border border-slate-200 rounded text-slate-800 font-semibold">.xls</code> หรือ <code class="px-1.5 py-0.5 bg-slate-100 border border-slate-200 rounded text-slate-800 font-semibold">.csv</code>) หรือเปิดดูรายงานจากฐานข้อมูลออนไลน์`
+                    : `บัญชีของคุณได้รับสิทธิ์พื้นฐานในการเปิดดูรายงานจากฐานข้อมูลออนไลน์ คลิกปุ่มด้านล่างเพื่อเลือกดูรายงาน (หากต้องการสิทธิ์อัปโหลดไฟล์ กรุณาติดต่อ Admin)`;
+            }
+        }
+
+function switchAuthTab(tab) {
+            const loginForm = document.getElementById('auth-login-form');
+            const regForm = document.getElementById('auth-register-form');
+            const forgotForm = document.getElementById('auth-forgot-form');
+            const tabLogin = document.getElementById('auth-tab-login');
+            const tabReg = document.getElementById('auth-tab-register');
+            document.getElementById('login-error-msg')?.classList.add('hidden');
+            document.getElementById('reg-error-msg')?.classList.add('hidden');
+            document.getElementById('forgot-msg-box')?.classList.add('hidden');
+
+            loginForm?.classList.add('hidden');
+            regForm?.classList.add('hidden');
+            forgotForm?.classList.add('hidden');
+
+            if (tab === 'REGISTER') {
+                regForm?.classList.remove('hidden');
+                if (tabReg) tabReg.className = 'py-3 text-emerald-700 bg-white border-b-2 border-emerald-600 transition-colors';
+                if (tabLogin) tabLogin.className = 'py-3 text-slate-500 hover:text-slate-800 transition-colors';
+            } else if (tab === 'FORGOT') {
+                forgotForm?.classList.remove('hidden');
+                if (tabLogin) tabLogin.className = 'py-3 text-slate-500 hover:text-slate-800 transition-colors';
+                if (tabReg) tabReg.className = 'py-3 text-slate-500 hover:text-slate-800 transition-colors';
+            } else {
+                loginForm?.classList.remove('hidden');
+                if (tabLogin) tabLogin.className = 'py-3 text-medical-700 bg-white border-b-2 border-medical-700 transition-colors';
+                if (tabReg) tabReg.className = 'py-3 text-slate-500 hover:text-slate-800 transition-colors';
+            }
+        }
+function togglePasswordVisibility(inputId, btnEl) {
+            const input = document.getElementById(inputId);
+            if (!input || !btnEl) return;
+            const willShow = input.type === 'password';
+            input.type = willShow ? 'text' : 'password';
+            btnEl.innerHTML = willShow
+                ? '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9.88 9.88a3 3 0 1 0 4.24 4.24"/><path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c7 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68"/><path d="M6.61 6.61A13.526 13.526 0 0 0 2 12s3 7 10 7a9.74 9.74 0 0 0 5.39-1.61"/><line x1="2" x2="22" y1="2" y2="22"/></svg>'
+                : '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>';
+        }
+        async function handleAuthForgotPassword(event) {
+            event.preventDefault();
+            const username = (document.getElementById('forgot-username')?.value || '').trim().toLowerCase();
+            const fullName = (document.getElementById('forgot-fullname')?.value || '').trim().toLowerCase();
+            const newPassword = (document.getElementById('forgot-new-password')?.value || '').trim();
+            const msgBox = document.getElementById('forgot-msg-box');
+            const btn = document.getElementById('btn-auth-forgot-submit');
+
+            if (btn) btn.disabled = true;
+            try {
+                const users = await syncFetchAllUsers();
+                const target = users.find(u => u.username.toLowerCase() === username);
+                if (!target) {
+                    if (msgBox) {
+                        msgBox.className = 'p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 font-semibold text-xs';
+                        msgBox.textContent = 'ไม่พบชื่อผู้ใช้ (Username) นี้ในระบบ';
+                        msgBox.classList.remove('hidden');
+                    }
+                    return;
+                }
+                const storedName = String(target.full_name || '').trim().toLowerCase();
+                if (!storedName || storedName !== fullName) {
+                    if (msgBox) {
+                        msgBox.className = 'p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 font-semibold text-xs';
+                        msgBox.textContent = 'ชื่อ-นามสกุลไม่ตรงกับข้อมูลที่ลงทะเบียนไว้ กรุณาตรวจสอบหรือติดต่อ Admin';
+                        msgBox.classList.remove('hidden');
+                    }
+                    return;
+                }
+
+                target.password = newPassword;
+                saveLocalUsersStore(users);
+                await syncUpsertUserToSupabase(target);
+
+                if (msgBox) {
+                    msgBox.className = 'p-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 font-semibold text-xs';
+                    msgBox.textContent = '✓ ตั้งรหัสผ่านใหม่เรียบร้อยแล้ว กำลังกลับไปหน้าเข้าสู่ระบบ...';
+                    msgBox.classList.remove('hidden');
+                }
+                document.getElementById('forgot-new-password').value = '';
+                setTimeout(() => {
+                    switchAuthTab('LOGIN');
+                    const loginUserIn = document.getElementById('login-username');
+                    if (loginUserIn) loginUserIn.value = target.username;
+                }, 1400);
+            } finally {
+                if (btn) btn.disabled = false;
+            }
+        }
+
+        async function handleAuthRegister(event) {
+            event.preventDefault();
+            const fullName = (document.getElementById('reg-fullname')?.value || '').trim();
+            const username = (document.getElementById('reg-username')?.value || '').trim().toLowerCase();
+            const password = (document.getElementById('reg-password')?.value || '').trim();
+            const errEl = document.getElementById('reg-error-msg');
+            const btn = document.getElementById('btn-auth-reg-submit');
+
+            if (!/^[a-z0-9_.-]{3,30}$/.test(username)) {
+                if (errEl) {
+                    errEl.textContent = 'Username ต้องเป็นภาษาอังกฤษตัวเล็ก ตัวเลข หรือ _ . - ความยาว 3-30 ตัวอักษร';
+                    errEl.classList.remove('hidden');
+                }
+                return;
+            }
+
+            if (btn) btn.disabled = true;
+            if (errEl) errEl.classList.add('hidden');
+            try {
+                // ตรวจสอบชื่อผู้ใช้ซ้ำทั้งในฐานข้อมูลออนไลน์ Supabase และในเครื่อง (ไม่สนตัวพิมพ์เล็ก/ใหญ่)
+                const cfg = getSupabaseConfig();
+                if (cfg.isReady) {
+                    try {
+                        const checkRes = await fetch(`${cfg.url}/rest/v1/me_app_users?username=ilike.${encodeURIComponent(username)}&select=username`, {
+                            headers: sbAuthHeaders(cfg)
+                        });
+                        if (checkRes.ok) {
+                            const existingRemote = await checkRes.json();
+                            if (Array.isArray(existingRemote) && existingRemote.length > 0) {
+                                if (errEl) {
+                                    errEl.textContent = `ชื่อผู้ใช้ "${username}" ถูกใช้งานแล้ว กรุณาตั้งชื่อผู้ใช้ใหม่ที่ต่างออกไป`;
+                                    errEl.classList.remove('hidden');
+                                }
+                                return;
+                            }
+                        }
+                    } catch (e) {}
+                }
+
+                const users = await syncFetchAllUsers();
+                if (users.some(u => u.username.toLowerCase() === username) || username === '__system_theme_config__') {
+                    if (errEl) {
+                        errEl.textContent = `ชื่อผู้ใช้ "${username}" ถูกใช้งานแล้ว กรุณาตั้งชื่อผู้ใช้ใหม่ที่ต่างออกไป`;
+                        errEl.classList.remove('hidden');
+                    }
+                    return;
+                }
+
+                // สิทธิ์เริ่มต้น: เข้าดูคลังข้อมูลออนไลน์เท่านั้น
+                const newUser = {
+                    username,
+                    password,
+                    full_name: fullName || username,
+                    role: 'user',
+                    permissions: { ...DEFAULT_USER_PERMISSIONS },
+                    created_at: new Date().toISOString()
+                };
+
+                users.push(newUser);
+                saveLocalUsersStore(users);
+                await syncUpsertUserToSupabase(newUser);
+
+                currentLoggedInUser = newUser;
+                sessionStorage.setItem('me_active_session_user', JSON.stringify(newUser));
+                hideAuthGateScreen();
+                applyUserPermissionsToUI();
+                applyFilters();
+                showToast('สมัครสมาชิกสำเร็จ! คุณได้รับสิทธิ์พื้นฐานในการเข้าดูคลังข้อมูลออนไลน์');
+            } finally {
+                if (btn) btn.disabled = false;
+            }
+        }
+
+        function handleAuthLogout() {
+            currentLoggedInUser = null;
+            sessionStorage.removeItem('me_active_session_user');
+            clearAllData();
+            applyUserPermissionsToUI();
+            showAuthGateScreen();
+            showToast('ออกจากระบบเรียบร้อยแล้ว');
+        }
+
+        // --- ADMIN USER PERMISSIONS MANAGEMENT UI ---
+        async function openUserManagementModal() {
+            if (!currentLoggedInUser || currentLoggedInUser.role !== 'admin') {
+                showToast('เฉพาะผู้ดูแลระบบ (Admin) เท่านั้นที่เข้าหน้านี้ได้');
+                return;
+            }
+            document.getElementById('user-management-modal')?.classList.remove('hidden');
+            await syncFetchAllUsers();
+            renderUserManagementTable();
+            if (typeof lucide !== 'undefined') lucide.createIcons();
+        }
+
+        function closeUserManagementModal() {
+            document.getElementById('user-management-modal')?.classList.add('hidden');
+        }
+
+        function copyUserSqlSetup() {
+            const sql = document.getElementById('um-sql-code')?.textContent || '';
+            safeCopyTextToClipboard(sql, 'คัดลอกคำสั่ง SQL ตารางผู้ใช้งานเรียบร้อยแล้ว');
+        }
+
+        function renderUserManagementTable() {
+            const tbody = document.getElementById('um-users-tbody');
+            if (!tbody) return;
+
+            tbody.innerHTML = usersDirectoryCache.map(u => {
+                const isAdmin = u.role === 'admin';
+                const perms = isAdmin ? ADMIN_FULL_PERMISSIONS : { ...DEFAULT_USER_PERMISSIONS, ...(u.permissions || {}) };
+                return `
+                    <tr class="hover:bg-slate-50 align-top">
+                        <td class="py-3 px-3 border-r border-slate-200 space-y-1">
+                            <div class="font-bold text-slate-900">${escapeOnePageHtml(u.full_name || u.username)}</div>
+                            <div class="text-[11px] font-mono text-slate-600">User: <strong class="text-slate-900">${escapeOnePageHtml(u.username)}</strong></div>
+                            <div class="flex items-center gap-1 text-[11px] font-mono bg-amber-50 border border-amber-200 px-2 py-0.5 rounded text-amber-950">
+                                <span>Pass:</span>
+                                <strong class="select-all">${escapeOnePageHtml(u.password || '')}</strong>
+                                <button type="button" onclick="adminResetUserPassword('${escapeOnePageHtml(u.username)}')" class="ml-auto text-[10px] font-sans font-bold text-indigo-700 hover:underline" title="เปลี่ยนรหัสผ่านให้ผู้ใช้นี้">แก้ไข</button>
+                            </div>
+                        </td>
+                        <td class="py-3 px-2.5 text-center border-r border-slate-200">
+                            ${u.username === 'admin'
+                                ? `<span class="px-2 py-0.5 text-[10px] font-extrabold rounded bg-indigo-600 text-white">ADMIN หลัก</span>`
+                                : `<select onchange="adminChangeUserRole('${escapeOnePageHtml(u.username)}', this.value)" class="bg-white border border-slate-300 rounded px-2 py-1 text-[11px] font-bold">
+                                    <option value="user" ${!isAdmin ? 'selected' : ''}>User ทั่วไป</option>
+                                    <option value="admin" ${isAdmin ? 'selected' : ''}>Admin (ทำได้ทุกอย่าง)</option>
+                                   </select>`
+                            }
+                        </td>
+                        <td class="py-3 px-3 border-r border-slate-200">
+                            ${isAdmin
+                                ? `<span class="text-indigo-700 font-bold text-[11px]">✓ สิทธิ์ผู้ดูแลระบบ (ทำได้ทุกอย่างในเว็บแอป)</span>`
+                                : `<div class="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                                    ${PERMISSION_CATALOG.map(p => `
+                                        <label class="flex items-center gap-1.5 text-[11px] bg-slate-50 hover:bg-indigo-50/60 px-2 py-1 rounded border border-slate-200 cursor-pointer">
+                                            <input type="checkbox" ${perms[p.key] ? 'checked' : ''} onchange="adminToggleUserPermission('${escapeOnePageHtml(u.username)}', '${p.key}', this.checked)" class="rounded text-indigo-600">
+                                            <span class="text-slate-800">${p.label}</span>
+                                        </label>
+                                    `).join('')}
+                                   </div>`
+                            }
+                        </td>
+                        <td class="py-3 px-2.5 text-center">
+                            ${u.username === 'admin'
+                                ? `<span class="text-[10px] text-slate-400">ป้องกันการลบ</span>`
+                                : `<button onclick="adminDeleteUser('${escapeOnePageHtml(u.username)}')" class="px-2.5 py-1 text-[11px] font-semibold text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-200 rounded-lg">ลบผู้ใช้</button>`
+                            }
+                        </td>
+                    </tr>
+                `;
+            }).join('');
+        }
+
+        async function adminResetUserPassword(username) {
+            const user = usersDirectoryCache.find(u => u.username === username);
+            if (!user) return;
+            const cell = event?.target?.closest('div');
+            if (!cell) return;
+            const currentPass = user.password || '';
+            cell.innerHTML = `
+                <input type="text" id="um-edit-pass-${username}" value="${escapeOnePageHtml(currentPass)}" class="w-24 bg-white border border-indigo-400 rounded px-1.5 py-0.5 text-[11px] font-mono text-slate-900">
+                <button type="button" onclick="saveAdminEditedPassword('${escapeOnePageHtml(username)}')" class="px-1.5 py-0.5 bg-emerald-600 text-white rounded text-[10px] font-sans font-bold">บันทึก</button>
+                <button type="button" onclick="renderUserManagementTable()" class="px-1 py-0.5 bg-slate-200 text-slate-700 rounded text-[10px] font-sans">ยกเลิก</button>
+            `;
+            document.getElementById(`um-edit-pass-${username}`)?.focus();
+        }
+
+        async function saveAdminEditedPassword(username) {
+            const input = document.getElementById(`um-edit-pass-${username}`);
+            const newPass = (input?.value || '').trim();
+            if (!newPass || newPass.length < 4) {
+                showToast('รหัสผ่านต้องมีอย่างน้อย 4 ตัวอักษร');
+                return;
+            }
+            const user = usersDirectoryCache.find(u => u.username === username);
+            if (!user) return;
+            user.password = newPass;
+            saveLocalUsersStore(usersDirectoryCache);
+            await syncUpsertUserToSupabase(user);
+            if (currentLoggedInUser && currentLoggedInUser.username === username) {
+                currentLoggedInUser = user;
+                sessionStorage.setItem('me_active_session_user', JSON.stringify(user));
+            }
+            renderUserManagementTable();
+            showToast(`อัปเดตรหัสผ่านของ ${username} เรียบร้อยแล้ว`);
+        }
+
+        function showAuthGateScreen() {
+            document.getElementById('auth-gate-screen')?.classList.remove('hidden');
+            switchAuthTab('LOGIN');
+        }
+
+        function hideAuthGateScreen() {
+            document.getElementById('auth-gate-screen')?.classList.add('hidden');
+        }
+
+        async function syncFetchAllUsers() {
+            const localUsers = getLocalUsersStore();
+            const cfg = getSupabaseConfig();
+            if (!cfg.isReady) {
+                usersDirectoryCache = localUsers;
+                return localUsers;
+            }
+            try {
+                const res = await fetch(`${cfg.url}/rest/v1/me_app_users?select=*&order=created_at.asc`, {
+                    headers: sbAuthHeaders(cfg)
+                });
+                if (!res.ok) {
+                    usersDirectoryCache = localUsers;
+                    return localUsers;
+                }
+                const remoteUsers = await res.json();
+                if (!Array.isArray(remoteUsers) || remoteUsers.length === 0) {
+                    for (const lu of localUsers) {
+                        await syncUpsertUserToSupabase(lu);
+                    }
+                    usersDirectoryCache = localUsers;
+                    return localUsers;
+                }
+                const mergedMap = {};
+                localUsers.forEach(u => { mergedMap[u.username] = u; });
+                remoteUsers.forEach(u => {
+                    mergedMap[u.username] = {
+                        ...u,
+                        permissions: u.role === 'admin'
+                            ? { ...ADMIN_FULL_PERMISSIONS }
+                            : { ...DEFAULT_USER_PERMISSIONS, ...(u.permissions || {}) }
+                    };
+                });
+                const mergedList = Object.values(mergedMap);
+                saveLocalUsersStore(mergedList);
+                usersDirectoryCache = mergedList;
+                return mergedList;
+            } catch (e) {
+                usersDirectoryCache = localUsers;
+                return localUsers;
+            }
+        }
+
+        async function syncUpsertUserToSupabase(userObj) {
+            const cfg = getSupabaseConfig();
+            if (!cfg.isReady || !userObj) return;
+            try {
+                await fetch(`${cfg.url}/rest/v1/me_app_users`, {
                     method: 'POST',
                     headers: sbAuthHeaders(cfg, {
                         'Content-Type': 'application/json',
                         'Prefer': 'resolution=merge-duplicates,return=minimal'
                     }),
                     body: JSON.stringify({
-                        username: `__actlog_${entry.id}`,
-                        password: 'log',
-                        full_name: entry.full_name,
-                        role: 'activity_log',
-                        permissions: entry
+                        username: userObj.username,
+                        password: userObj.password,
+                        full_name: userObj.full_name || userObj.username,
+                        role: userObj.role || 'user',
+                        permissions: userObj.permissions || DEFAULT_USER_PERMISSIONS
                     })
-                }).catch(() => {});
-            }
-        } catch (e) {}
-    };
-
-    // กรอง record พิเศษ (__system_theme_config__ และ __actlog_*) ออกจากรายชื่อผู้ใช้จริง
-    const prevFetchUsersClean = window.syncFetchAllUsers;
-    window.syncFetchAllUsers = async function () {
-        const list = await prevFetchUsersClean.apply(this, arguments);
-        const filtered = (list || []).filter(u =>
-            u && u.username !== '__system_theme_config__' &&
-            !String(u.username).startsWith('__actlog_') &&
-            u.role !== 'activity_log' && u.role !== 'system_theme'
-        );
-        usersDirectoryCache = filtered;
-        return filtered;
-    };
-
-    // ดักจับเหตุการณ์สำคัญในระบบอัตโนมัติ
-    const origLogout = window.handleAuthLogout;
-    if (typeof origLogout === 'function') {
-        window.handleAuthLogout = function () {
-            if (currentLoggedInUser) window.logActivity('LOGOUT', 'ออกจากระบบ', currentLoggedInUser);
-            return origLogout.apply(this, arguments);
-        };
-    }
-    const origParseSheet = window.parseWorkbookSheet;
-    if (typeof origParseSheet === 'function') {
-        window.parseWorkbookSheet = function (sheetName) {
-            const res = origParseSheet.apply(this, arguments);
-            if (rawData && rawData.length > 0) {
-                window.logActivity('UPLOAD_EXCEL', `ไฟล์: ${currentFileName || '-'} | ชีต: ${sheetName} (${rawData.length} รายการ)`);
-            }
-            return res;
-        };
-    }
-    const origSubmitSb = window.submitSnapshotToSupabase;
-    if (typeof origSubmitSb === 'function') {
-        window.submitSnapshotToSupabase = async function () {
-            const title = (document.getElementById('sb-report-title')?.value || '').trim();
-            const res = await origSubmitSb.apply(this, arguments);
-            if (title) window.logActivity('SAVE_SNAPSHOT', `บันทึกรายงาน: ${title} (${filteredData.length} เคส)`);
-            return res;
-        };
-    }
-    const origOpenArchive = window.openSupabaseArchiveModal;
-    if (typeof origOpenArchive === 'function') {
-        window.openSupabaseArchiveModal = function () {
-            if (currentLoggedInUser) window.logActivity('VIEW_ARCHIVE', 'เปิดดูคลังข้อมูลออนไลน์');
-            return origOpenArchive.apply(this, arguments);
-        };
-    }
-
-    let _cachedActivityLogs = [];
-
-
-        const localLogs = getLocalActivityLogs();
-        const cfg = typeof getSupabaseConfig === 'function' ? getSupabaseConfig() : null;
-        if (!cfg || !cfg.isReady) return localLogs;
-        try {
-            const res = await fetch(`${cfg.url}/rest/v1/me_app_users?role=eq.activity_log&select=permissions,created_at&order=created_at.desc&limit=250`, {
-                headers: sbAuthHeaders(cfg)
-            });
-            if (!res.ok) return localLogs;
-            const rows = await res.json();
-    async function beginVerification(purpose, user) {
-        const email = getEmail(user).toLowerCase();
-        showVerifyPanel({ purpose, email, username: user.username });
-        setMsg('กำลังส่งอีเมลยืนยันไปยังกล่องจดหมายของคุณ...', 'info');
-        const r = await sendEmailCode(email, purpose);
-        if (r.ok) {
-            setMsg('ส่งอีเมลเรียบร้อยแล้ว! กรุณาเปิดอีเมลแล้วกดปุ่มยืนยันในจดหมาย (ตรวจสอบโฟลเดอร์ Spam ด้วย)', 'ok');
-            startCooldown();
-            log('VERIFY_SENT', `ส่งอีเมลยืนยันไป ${email} (${purpose})`, user);
-        } else {
-            setMsg(r.msg, 'err');
+                });
+            } catch (e) {}
         }
+
+        async function handleAuthLogin(event) {
+            event.preventDefault();
+            const username = (document.getElementById('login-username')?.value || '').trim().toLowerCase();
+            const password = (document.getElementById('login-password')?.value || '').trim();
+            const errEl = document.getElementById('login-error-msg');
+            const btn = document.getElementById('btn-auth-login-submit');
+
+            if (btn) btn.disabled = true;
+            try {
+                const users = await syncFetchAllUsers();
+                const found = users.find(u => u.username.toLowerCase() === username && u.password === password);
+                if (!found) {
+                    if (errEl) {
+                        errEl.textContent = 'ชื่อผู้ใช้หรือรหัสผ่านไม่ถูกต้อง กรุณาลองใหม่อีกครั้ง';
+                        errEl.classList.remove('hidden');
+                    }
+                    return;
+                }
+                currentLoggedInUser = found;
+                sessionStorage.setItem('me_active_session_user', JSON.stringify(found));
+                hideAuthGateScreen();
+                applyUserPermissionsToUI();
+                applyFilters();
+                showToast(`ยินดีต้อนรับ ${found.full_name || found.username}`);
+            } finally {
+                if (btn) btn.disabled = false;
+            }
+        }
+
+        async function adminCreateNewUser() {
+            const fullName = (document.getElementById('um-new-fullname')?.value || '').trim();
+            const username = (document.getElementById('um-new-username')?.value || '').trim().toLowerCase();
+            const password = (document.getElementById('um-new-password')?.value || '').trim();
+
+            if (!username || !password) {
+                showToast('กรุณากรอก Username และ Password ให้ครบถ้วน');
+                return;
+            }
+
+            // ตรวจสอบชื่อผู้ใช้ซ้ำทั้งในเครื่องและบน Supabase ก่อนสร้าง
+            const latestUsers = await syncFetchAllUsers();
+            if (latestUsers.some(u => u.username.toLowerCase() === username) || username === '__system_theme_config__') {
+                showToast(`ชื่อผู้ใช้ "${username}" มีในระบบแล้ว ห้ามตั้งชื่อซ้ำกัน`);
+                return;
+            }
+
+            const newUser = {
+                username,
+                password,
+                full_name: fullName || username,
+                role: 'user',
+                permissions: { ...DEFAULT_USER_PERMISSIONS },
+                created_at: new Date().toISOString()
+            };
+
+            usersDirectoryCache.push(newUser);
+            saveLocalUsersStore(usersDirectoryCache);
+            await syncUpsertUserToSupabase(newUser);
+
+            document.getElementById('um-new-fullname').value = '';
+            document.getElementById('um-new-username').value = '';
+            document.getElementById('um-new-password').value = '';
+            renderUserManagementTable();
+            showToast(`สร้างผู้ใช้งาน "${username}" เรียบร้อยแล้ว`);
+        }
+
+        async function adminChangeUserRole(username, newRole) {
+            const user = usersDirectoryCache.find(u => u.username === username);
+            if (!user) return;
+            user.role = newRole;
+            if (newRole === 'admin') {
+                user.permissions = { ...ADMIN_FULL_PERMISSIONS };
+            } else {
+                user.permissions = { ...DEFAULT_USER_PERMISSIONS };
+            }
+            saveLocalUsersStore(usersDirectoryCache);
+            await syncUpsertUserToSupabase(user);
+            if (currentLoggedInUser && currentLoggedInUser.username === username) {
+                currentLoggedInUser = user;
+                sessionStorage.setItem('me_active_session_user', JSON.stringify(user));
+                applyUserPermissionsToUI();
+            }
+            renderUserManagementTable();
+            showToast(`อัปเดตบทบาทของ ${username} เรียบร้อยแล้ว`);
+        }
+
+        async function adminToggleUserPermission(username, permKey, isAllowed) {
+            const user = usersDirectoryCache.find(u => u.username === username);
+            if (!user) return;
+            if (!user.permissions) user.permissions = { ...DEFAULT_USER_PERMISSIONS };
+            user.permissions[permKey] = Boolean(isAllowed);
+            saveLocalUsersStore(usersDirectoryCache);
+            await syncUpsertUserToSupabase(user);
+            if (currentLoggedInUser && currentLoggedInUser.username === username) {
+                currentLoggedInUser = user;
+                sessionStorage.setItem('me_active_session_user', JSON.stringify(user));
+                applyUserPermissionsToUI();
+            }
+            showToast(`บันทึกสิทธิ์ของ ${username} เรียบร้อยแล้ว`);
+        }
+
+        async function adminDeleteUser(username) {
+            if (username === 'admin') return;
+            usersDirectoryCache = usersDirectoryCache.filter(u => u.username !== username);
+            saveLocalUsersStore(usersDirectoryCache);
+            const cfg = getSupabaseConfig();
+            if (cfg.isReady) {
+                try {
+                    await fetch(`${cfg.url}/rest/v1/me_app_users?username=eq.${encodeURIComponent(username)}`, {
+                        method: 'DELETE',
+                        headers: sbAuthHeaders(cfg)
+                    });
+                } catch (e) {}
+            }
+            renderUserManagementTable();
+            showToast(`ลบบัญชีผู้ใช้ ${username} เรียบร้อยแล้ว`);
+        }
+
+        // --- 14. ADMIN THEME & APPEARANCE STUDIO (LOGIN & MAIN WORKSPACE) ---
+        const DEFAULT_APP_THEME_CONFIG = {
+            login: {
+                fontFamily: "'Sarabun', sans-serif",
+                titleSize: '20px',
+                titleText: 'ระบบวิเคราะห์ความคลาดเคลื่อนทางยา',
+                subtitleText: 'Medication Error Analytics • กรุณาเข้าสู่ระบบเพื่อใช้งาน',
+                primaryColor: '#075985',
+                bgColor1: '#0f172a',
+                bgColor2: '#0c4a6e',
+                pattern: 'none',
+                animation: 'none',
+                imageDataUrl: '',
+                imgWidth: 72,
+                imgHeight: 72
+            },
+            main: {
+                fontFamily: "'Sarabun', sans-serif",
+                titleSize: '20px',
+                titleText: 'ระบบวิเคราะห์ความคลาดเคลื่อนทางยา (Medication Error Analytics)',
+                subtitleText: 'Clinical Risk Management •  Excel Hierarchical Pivot • One-Page Executive Report',
+                primaryColor: '#0369a1',
+                bgColor1: '#f8fafc',
+                bgColor2: '#f0f9ff',
+                pattern: 'none',
+                animation: 'none',
+                imageDataUrl: '',
+                imgWidth: 56,
+                imgHeight: 56
+            }
+        };
+
+        let appThemeConfig = JSON.parse(JSON.stringify(DEFAULT_APP_THEME_CONFIG));
+        let activeThemeStudioTarget = 'LOGIN';
+        let tsIsDrawing = false;
+        let tsIsEraser = false;
+
+        function loadSavedAppThemeConfig() {
+            try {
+                const raw = localStorage.getItem('me_admin_theme_config_v1');
+                if (raw) {
+                    const parsed = JSON.parse(raw);
+                    appThemeConfig = {
+                        login: { ...DEFAULT_APP_THEME_CONFIG.login, ...(parsed.login || {}) },
+                        main: { ...DEFAULT_APP_THEME_CONFIG.main, ...(parsed.main || {}) }
+                    };
+                }
+            } catch (e) {}
+            applySavedAppThemeToDOM();
+        }
+
+        async function syncFetchThemeFromSupabase() {
+            const cfg = getSupabaseConfig();
+            if (!cfg.isReady) return;
+            try {
+                const res = await fetch(`${cfg.url}/rest/v1/me_app_users?username=eq.__system_theme_config__&select=permissions`, {
+                    headers: sbAuthHeaders(cfg)
+                });
+                if (!res.ok) return;
+                const rows = await res.json();
+                if (Array.isArray(rows) && rows[0]?.permissions?.login) {
+                    appThemeConfig = {
+                        login: { ...DEFAULT_APP_THEME_CONFIG.login, ...(rows[0].permissions.login || {}) },
+                        main: { ...DEFAULT_APP_THEME_CONFIG.main, ...(rows[0].permissions.main || {}) }
+                    };
+                    localStorage.setItem('me_admin_theme_config_v1', JSON.stringify(appThemeConfig));
+                    applySavedAppThemeToDOM();
+                }
+            } catch (e) {}
+        }
+
+        function renderAmbientParticles(containerId, animType, primaryColor) {
+            const box = document.getElementById(containerId);
+            if (!box) return;
+            if (!animType || animType === 'none' || animType === 'aurora') {
+                box.innerHTML = '';
+                return;
+            }
+            const items = [];
+            for (let i = 0; i < 14; i++) {
+                const left = (i * 7.3 + 4) % 94;
+                const top = (i * 11.7 + 6) % 88;
+                const delay = (i * 0.45).toFixed(2);
+                const size = 18 + (i % 4) * 10;
+                if (animType === 'pills') {
+                    const icons = ['💊', '🩺', '⚕️', '💉', '➕'];
+                    const sym = icons[i % icons.length];
+                    items.push(`<div class="ambient-float-item absolute opacity-20 select-none" style="left:${left}%; top:${top}%; font-size:${size}px; animation-delay:${delay}s;">${sym}</div>`);
+                } else if (animType === 'bubbles') {
+                    items.push(`<div class="ambient-pulse-item absolute rounded-full border-2" style="left:${left}%; top:${top}%; width:${size * 1.8}px; height:${size * 1.8}px; border-color:${primaryColor}; opacity:0.22; animation-delay:${delay}s;"></div>`);
+                } else if (animType === 'sparkles') {
+                    items.push(`<div class="ambient-float-item absolute font-bold select-none" style="left:${left}%; top:${top}%; font-size:${size}px; color:${primaryColor}; opacity:0.28; animation-delay:${delay}s;">✦</div>`);
+                }
+            }
+            box.innerHTML = items.join('');
+        }
+
+        function applySavedAppThemeToDOM() {
+            const lCfg = appThemeConfig.login || DEFAULT_APP_THEME_CONFIG.login;
+            const mCfg = appThemeConfig.main || DEFAULT_APP_THEME_CONFIG.main;
+
+            // 1. Apply Login Screen Theme
+            const authGate = document.getElementById('auth-gate-screen');
+            const authHeader = document.getElementById('auth-header-box');
+            const authTitle = document.getElementById('auth-main-title');
+            const authSub = document.getElementById('auth-sub-title');
+            const authBadge = document.getElementById('auth-default-badge');
+            const authImg = document.getElementById('auth-custom-img');
+            const authBtn = document.getElementById('btn-auth-login-submit');
+
+            if (authGate) {
+                authGate.style.fontFamily = lCfg.fontFamily;
+                authGate.style.background = `linear-gradient(135deg, ${lCfg.bgColor1}, ${lCfg.bgColor2})`;
+                authGate.classList.remove('pattern-dots', 'pattern-grid', 'pattern-diagonal', 'pattern-waves', 'ambient-aurora-bg');
+                if (lCfg.pattern && lCfg.pattern !== 'none') authGate.classList.add(lCfg.pattern);
+                if (lCfg.animation === 'aurora') authGate.classList.add('ambient-aurora-bg');
+            }
+            if (authHeader) authHeader.style.backgroundColor = lCfg.primaryColor;
+            if (authBtn) authBtn.style.backgroundColor = lCfg.primaryColor;
+            if (authTitle) {
+                authTitle.textContent = lCfg.titleText;
+                authTitle.style.fontSize = lCfg.titleSize;
+            }
+            if (authSub) authSub.textContent = lCfg.subtitleText;
+            if (authBadge && authImg) {
+                if (lCfg.imageDataUrl) {
+                    authBadge.classList.add('hidden');
+                    authImg.src = lCfg.imageDataUrl;
+                    authImg.style.width = `${lCfg.imgWidth || 72}px`;
+                    authImg.style.height = `${lCfg.imgHeight || 72}px`;
+                    authImg.classList.remove('hidden');
+                } else {
+                    authImg.classList.add('hidden');
+                    authBadge.classList.remove('hidden');
+                }
+            }
+            renderAmbientParticles('auth-ambient-layer', lCfg.animation, lCfg.primaryColor);
+
+            // 2. Apply Main Workspace Theme (when not in read-only viewer mode)
+            if (!isSharedViewerMode) {
+                document.body.style.fontFamily = mCfg.fontFamily;
+                document.body.style.background = `linear-gradient(180deg, ${mCfg.bgColor1}, ${mCfg.bgColor2})`;
+                document.body.classList.remove('pattern-dots', 'pattern-grid', 'pattern-diagonal', 'pattern-waves', 'ambient-aurora-bg');
+                if (mCfg.pattern && mCfg.pattern !== 'none') document.body.classList.add(mCfg.pattern);
+                if (mCfg.animation === 'aurora') document.body.classList.add('ambient-aurora-bg');
+
+                const mainTitle = document.getElementById('main-header-title');
+                const mainSub = document.getElementById('main-header-subtitle');
+                const mainBadge = document.getElementById('main-default-badge');
+                const mainLogo = document.getElementById('main-custom-logo');
+                const landingIcon = document.getElementById('landing-default-icon');
+                const landingImg = document.getElementById('landing-custom-img');
+
+                if (mainTitle) {
+                    mainTitle.textContent = mCfg.titleText;
+                    mainTitle.style.fontSize = mCfg.titleSize;
+                    mainTitle.style.color = mCfg.primaryColor;
+                }
+                if (mainSub) mainSub.textContent = mCfg.subtitleText;
+                if (mainBadge) mainBadge.style.backgroundColor = mCfg.primaryColor;
+
+                if (mainBadge && mainLogo) {
+                    if (mCfg.imageDataUrl) {
+                        mainBadge.classList.add('hidden');
+                        mainLogo.src = mCfg.imageDataUrl;
+                        mainLogo.style.width = `${Math.min(180, mCfg.imgWidth || 56)}px`;
+                        mainLogo.style.height = `${Math.min(72, mCfg.imgHeight || 56)}px`;
+                        mainLogo.classList.remove('hidden');
+                    } else {
+                        mainLogo.classList.add('hidden');
+                        mainBadge.classList.remove('hidden');
+                    }
+                }
+                if (landingIcon && landingImg) {
+                    if (mCfg.imageDataUrl) {
+                        landingIcon.classList.add('hidden');
+                        landingImg.src = mCfg.imageDataUrl;
+                        landingImg.style.width = `${mCfg.imgWidth || 96}px`;
+                        landingImg.style.height = `${mCfg.imgHeight || 96}px`;
+                        landingImg.classList.remove('hidden');
+                    } else {
+                        landingImg.classList.add('hidden');
+                        landingIcon.classList.remove('hidden');
+                    }
+                }
+                renderAmbientParticles('main-ambient-layer', mCfg.animation, mCfg.primaryColor);
+            }
+        }
+
+        function initThemeDrawingCanvas() {
+            const canvas = document.getElementById('ts-draw-canvas');
+            if (!canvas || canvas._tsBound) return;
+            canvas._tsBound = true;
+            const ctx = canvas.getContext('2d');
+            ctx.lineCap = 'round';
+            ctx.lineJoin = 'round';
+
+            const getPos = (e) => {
+                const rect = canvas.getBoundingClientRect();
+                const clientX = e.touches ? e.touches[0].clientX : e.clientX;
+                const clientY = e.touches ? e.touches[0].clientY : e.clientY;
+                return {
+                    x: (clientX - rect.left) * (canvas.width / rect.width),
+                    y: (clientY - rect.top) * (canvas.height / rect.height)
+                };
+            };
+
+            const startDraw = (e) => {
+                tsIsDrawing = true;
+                const pos = getPos(e);
+                ctx.beginPath();
+                ctx.moveTo(pos.x, pos.y);
+            };
+            const moveDraw = (e) => {
+                if (!tsIsDrawing) return;
+                if (e.cancelable) e.preventDefault();
+                const pos = getPos(e);
+                const size = Number(document.getElementById('ts-brush-size')?.value || 5);
+                const color = document.getElementById('ts-brush-color')?.value || '#0284c7';
+                ctx.lineWidth = size;
+                if (tsIsEraser) {
+                    ctx.globalCompositeOperation = 'destination-out';
+                } else {
+                    ctx.globalCompositeOperation = 'source-over';
+                    ctx.strokeStyle = color;
+                }
+                ctx.lineTo(pos.x, pos.y);
+                ctx.stroke();
+            };
+            const endDraw = () => {
+                tsIsDrawing = false;
+                ctx.closePath();
+            };
+
+            canvas.addEventListener('mousedown', startDraw);
+            canvas.addEventListener('mousemove', moveDraw);
+            window.addEventListener('mouseup', endDraw);
+            canvas.addEventListener('touchstart', startDraw, { passive: false });
+            canvas.addEventListener('touchmove', moveDraw, { passive: false });
+            window.addEventListener('touchend', endDraw);
+
+            document.getElementById('ts-brush-color')?.addEventListener('input', () => { tsIsEraser = false; });
+        }
+
+        function setThemeBrushEraser() {
+            tsIsEraser = true;
+            showToast('เลือกยางลบแล้ว');
+        }
+
+        function clearThemeDrawCanvas() {
+            const canvas = document.getElementById('ts-draw-canvas');
+            if (!canvas) return;
+            const ctx = canvas.getContext('2d');
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+        }
+
+        function toggleThemeDrawingPad() {
+            const box = document.getElementById('ts-drawing-pad-box');
+            if (!box) return;
+            box.classList.toggle('hidden');
+            initThemeDrawingCanvas();
+        }
+
+        function applyDrawnCanvasAsImage() {
+            const canvas = document.getElementById('ts-draw-canvas');
+            if (!canvas) return;
+            const dataUrl = canvas.toDataURL('image/png');
+            const targetKey = activeThemeStudioTarget === 'MAIN' ? 'main' : 'login';
+            appThemeConfig[targetKey].imageDataUrl = dataUrl;
+            updateThemePreviewThumb(dataUrl);
+            applySavedAppThemeToDOM();
+            showToast('นำภาพที่วาดมาใช้งานเรียบร้อยแล้ว');
+        }
+
+        function handleThemeImageUpload(event) {
+            const file = event.target.files?.[0];
+            if (!file) return;
+            const reader = new FileReader();
+            reader.onload = (e) => {
+                const img = new Image();
+                img.onload = () => {
+                    const maxDim = 480;
+                    let w = img.width;
+                    let h = img.height;
+                    if (w > maxDim || h > maxDim) {
+                        const ratio = Math.min(maxDim / w, maxDim / h);
+                        w = Math.round(w * ratio);
+                        h = Math.round(h * ratio);
+                    }
+                    const off = document.createElement('canvas');
+                    off.width = w;
+                    off.height = h;
+                    off.getContext('2d').drawImage(img, 0, 0, w, h);
+                    const compressedUrl = off.toDataURL('image/png', 0.9);
+
+                    const targetKey = activeThemeStudioTarget === 'MAIN' ? 'main' : 'login';
+                    appThemeConfig[targetKey].imageDataUrl = compressedUrl;
+                    updateThemePreviewThumb(compressedUrl);
+                    applySavedAppThemeToDOM();
+
+                    // Load image onto drawing canvas so admin can also draw/annotate on top of it
+                    const drawCanvas = document.getElementById('ts-draw-canvas');
+                    if (drawCanvas) {
+                        const dCtx = drawCanvas.getContext('2d');
+                        dCtx.clearRect(0, 0, drawCanvas.width, drawCanvas.height);
+                        const fitRatio = Math.min(drawCanvas.width / w, drawCanvas.height / h);
+                        const dw = w * fitRatio;
+                        const dh = h * fitRatio;
+                        dCtx.drawImage(off, (drawCanvas.width - dw) / 2, (drawCanvas.height - dh) / 2, dw, dh);
+                    }
+                    showToast('อัปโหลดรูปภาพเรียบร้อยแล้ว (สามารถปรับขนาดหรือวาดตกแต่งเพิ่มได้)');
+                };
+                img.src = e.target.result;
+            };
+            reader.readAsDataURL(file);
+            event.target.value = '';
+        }
+
+        function clearThemeCustomImage() {
+            const targetKey = activeThemeStudioTarget === 'MAIN' ? 'main' : 'login';
+            appThemeConfig[targetKey].imageDataUrl = '';
+            updateThemePreviewThumb('');
+            clearThemeDrawCanvas();
+            applySavedAppThemeToDOM();
+            showToast('ลบรูปภาพตกแต่งแล้ว');
+        }
+
+        function updateThemePreviewThumb(dataUrl) {
+            const thumb = document.getElementById('ts-preview-thumb');
+            const empty = document.getElementById('ts-preview-empty');
+            const w = Number(document.getElementById('ts-img-width')?.value || 96);
+            const h = Number(document.getElementById('ts-img-height')?.value || 96);
+            if (!thumb || !empty) return;
+            if (dataUrl) {
+                thumb.src = dataUrl;
+                thumb.style.width = `${Math.min(260, w)}px`;
+                thumb.style.height = `${Math.min(180, h)}px`;
+                thumb.classList.remove('hidden');
+                empty.classList.add('hidden');
+            } else {
+                thumb.classList.add('hidden');
+                empty.classList.remove('hidden');
+            }
+        }
+
+        function updateThemeImgSizeLabels() {
+            const w = document.getElementById('ts-img-width')?.value || 96;
+            const h = document.getElementById('ts-img-height')?.value || 96;
+            const wl = document.getElementById('ts-img-w-label');
+            const hl = document.getElementById('ts-img-h-label');
+            if (wl) wl.textContent = `${w} px`;
+            if (hl) hl.textContent = `${h} px`;
+        }
+
+        function switchThemeStudioTarget(target) {
+            activeThemeStudioTarget = target;
+            const isMain = target === 'MAIN';
+            const btnLogin = document.getElementById('ts-tab-login');
+            const btnMain = document.getElementById('ts-tab-main');
+            if (btnLogin && btnMain) {
+                btnLogin.className = !isMain
+                    ? 'px-3.5 py-1.5 rounded-xl font-bold bg-fuchsia-700 text-white shadow-xs transition-all'
+                    : 'px-3.5 py-1.5 rounded-xl font-semibold bg-white text-slate-700 border border-slate-300 hover:bg-slate-50 transition-all';
+                btnMain.className = isMain
+                    ? 'px-3.5 py-1.5 rounded-xl font-bold bg-fuchsia-700 text-white shadow-xs transition-all'
+                    : 'px-3.5 py-1.5 rounded-xl font-semibold bg-white text-slate-700 border border-slate-300 hover:bg-slate-50 transition-all';
+            }
+
+            const cfg = isMain ? appThemeConfig.main : appThemeConfig.login;
+            document.getElementById('ts-font-family').value = cfg.fontFamily || "'Sarabun', sans-serif";
+            document.getElementById('ts-title-size').value = cfg.titleSize || '20px';
+            document.getElementById('ts-title-text').value = cfg.titleText || '';
+            document.getElementById('ts-subtitle-text').value = cfg.subtitleText || '';
+            document.getElementById('ts-primary-color').value = cfg.primaryColor || '#0369a1';
+            document.getElementById('ts-bg-color1').value = cfg.bgColor1 || '#f8fafc';
+            document.getElementById('ts-bg-color2').value = cfg.bgColor2 || '#f0f9ff';
+            document.getElementById('ts-pattern').value = cfg.pattern || 'none';
+            document.getElementById('ts-animation').value = cfg.animation || 'none';
+            document.getElementById('ts-img-width').value = cfg.imgWidth || 72;
+            document.getElementById('ts-img-height').value = cfg.imgHeight || 72;
+            updateThemeImgSizeLabels();
+            updateThemePreviewThumb(cfg.imageDataUrl || '');
+        }
+
+        function previewThemeStudioChanges() {
+            const targetKey = activeThemeStudioTarget === 'MAIN' ? 'main' : 'login';
+            const cfg = appThemeConfig[targetKey];
+            cfg.fontFamily = document.getElementById('ts-font-family')?.value || "'Sarabun', sans-serif";
+            cfg.titleSize = document.getElementById('ts-title-size')?.value || '20px';
+            cfg.titleText = document.getElementById('ts-title-text')?.value || '';
+            cfg.subtitleText = document.getElementById('ts-subtitle-text')?.value || '';
+            cfg.primaryColor = document.getElementById('ts-primary-color')?.value || '#0369a1';
+            cfg.bgColor1 = document.getElementById('ts-bg-color1')?.value || '#f8fafc';
+            cfg.bgColor2 = document.getElementById('ts-bg-color2')?.value || '#f0f9ff';
+            cfg.pattern = document.getElementById('ts-pattern')?.value || 'none';
+            cfg.animation = document.getElementById('ts-animation')?.value || 'none';
+            cfg.imgWidth = Number(document.getElementById('ts-img-width')?.value || 72);
+            cfg.imgHeight = Number(document.getElementById('ts-img-height')?.value || 72);
+            updateThemePreviewThumb(cfg.imageDataUrl || '');
+            applySavedAppThemeToDOM();
+        }
+
+        function resetCurrentTargetTheme() {
+            const targetKey = activeThemeStudioTarget === 'MAIN' ? 'main' : 'login';
+            appThemeConfig[targetKey] = JSON.parse(JSON.stringify(DEFAULT_APP_THEME_CONFIG[targetKey]));
+            switchThemeStudioTarget(activeThemeStudioTarget);
+            applySavedAppThemeToDOM();
+            showToast('รีเซ็ตการตกแต่งหน้านี้กลับเป็นค่าเริ่มต้นแล้ว');
+        }
+
+        async function saveAndApplyAdminTheme(syncCloud = false) {
+            previewThemeStudioChanges();
+            localStorage.setItem('me_admin_theme_config_v1', JSON.stringify(appThemeConfig));
+            if (syncCloud) {
+                await syncUpsertUserToSupabase({
+                    username: '__system_theme_config__',
+                    password: 'locked_system_theme_record',
+                    full_name: 'System Theme Configuration',
+                    role: 'system_theme',
+                    permissions: appThemeConfig
+                });
+            }
+            showToast('บันทึกการตกแต่งหน้าเว็บเรียบร้อยแล้ว!');
+        }
+
+        function openAdminThemeStudioModal() {
+            if (!currentLoggedInUser || currentLoggedInUser.role !== 'admin') {
+                showToast('เฉพาะผู้ดูแลระบบ (Admin) เท่านั้นที่ใช้งานเครื่องมือตกแต่งได้');
+                return;
+            }
+            document.getElementById('admin-theme-studio-modal')?.classList.remove('hidden');
+            initThemeDrawingCanvas();
+            switchThemeStudioTarget('LOGIN');
+            if (typeof lucide !== 'undefined') lucide.createIcons();
+        }
+
+        function closeAdminThemeStudioModal() {
+            saveAndApplyAdminTheme(false);
+            document.getElementById('admin-theme-studio-modal')?.classList.add('hidden');
+        }
+
+        document.addEventListener('DOMContentLoaded', async () => {
+            if (typeof lucide !== 'undefined') lucide.createIcons();
+            initSupabaseFromLocalStorage();
+            loadSavedAppThemeConfig();
+            syncFetchThemeFromSupabase();
+            getLocalUsersStore();
+
+            const urlParams = new URLSearchParams(window.location.search);
+            const sharedReportId = urlParams.get('view');
+
+            // 1. กรณีเปิดจากลิงก์แชร์ (?view=...) -> เข้าดูได้ทุกคนโดยไม่ต้อง Login
+            if (sharedReportId) {
+                hideAuthGateScreen();
+                loadSharedReportFromSupabase(sharedReportId);
+                return;
+            }
+
+            // 2. กรณีเข้าใช้งานหน้าเว็บแอปปกติ -> ตรวจสอบสถานะ Login
+            let savedSession = null;
+            try {
+                savedSession = JSON.parse(sessionStorage.getItem('me_active_session_user') || 'null');
+            } catch (e) { savedSession = null; }
+
+            if (savedSession && savedSession.username) {
+                const users = await syncFetchAllUsers();
+                const freshUser = users.find(u => u.username === savedSession.username) || savedSession;
+                currentLoggedInUser = freshUser;
+                hideAuthGateScreen();
+                applyUserPermissionsToUI();
+                applyFilters();
+            } else {
+                showAuthGateScreen();
+            }
+        });
+    </script>
+
+    <script>
+/* ================= VIEWER MODE LOGIC ================= */
+(function () {
+    const $ = (id) => document.getElementById(id);
+    const ROOT = document.documentElement;
+    let drawerEls = [];
+
+    function stripNum(s) { return String(s || '').replace(/^\s*\d+\s*[.)．、]\s*/, ''); }
+
+    let stripBusy = false;
+    window.stripChartNumbers = function () {
+        if (stripBusy) return;
+        stripBusy = true;
+        document.querySelectorAll('#dashboard-workspace .widget-title, #custom-charts-grid h4').forEach(el => {
+            if (el.children.length === 0) {
+                const t = el.textContent, n = stripNum(t);
+                if (n !== t) el.textContent = n;
+            }
+        });
+        setTimeout(() => { stripBusy = false; }, 0);
+    };
+
+    function buildMasthead(record) {
+        const main = $('dashboard-workspace');
+        if (!main) return;
+        let m = $('viewer-masthead');
+        if (!m) { m = document.createElement('section'); m.id = 'viewer-masthead'; main.prepend(m); }
+        const esc = escapeOnePageHtml;
+        const subtitle = fixAutoSubtitle(record.subtitle);
+        m.innerHTML = `
+            <h1>${esc(record.title || 'รายงานความคลาดเคลื่อนทางยา')}</h1>
+            ${subtitle ? `<p>${esc(subtitle)}</p>` : ''}
+            <div class="vm-meta"></div>`;
     }
 
-    function renderActivityLogRows() {
-        const tbody = $('actlog-tbody');
-        const countEl = $('actlog-count-pill');
-        if (!tbody) return;
-        const q = ($('actlog-search')?.value || '').toLowerCase().trim();
-        const evFilter = $('actlog-event-filter')?.value || 'ALL';
+    function syncPanelSpace() {
+        ROOT.classList.toggle('viewer-drawer-open', drawerEls.some(e => e.getClientRects().length > 0));
+    }
+    function initDrawers() {
+        if (window._viewerDrawersInit) return;
+        window._viewerDrawersInit = true;
 
-        const rows = _cachedActivityLogs.filter(item => {
-            if (evFilter !== 'ALL' && item.event_type !== evFilter) return false;
-            if (!q) return true;
-            return `${item.username} ${item.full_name} ${item.email} ${item.detail} ${item.event_type}`.toLowerCase().includes(q);
+        const origScroll = Element.prototype.scrollIntoView;
+        Element.prototype.scrollIntoView = function (...a) {
+            if (this.classList && this.classList.contains('viewer-drawer')) return;
+            return origScroll.apply(this, a);
+        };
+
+        drawerEls = [...document.querySelectorAll(
+            '[id^="chart2"][id$="-drilldown-panel"], [id^="chart2"][id$="-inline-notes"], #heatmap-drilldown-box, #cpm-meaning-box')];
+
+        const labelBase = {};
+        drawerEls.forEach(el => {
+            el.classList.add('viewer-drawer');
+            const isNotes = /-inline-notes$/.test(el.id);
+            if (isNotes || el.id === 'cpm-meaning-box') {
+                const wTitle = stripNum(el.closest('[id^="widget-"]')?.querySelector('.widget-title')?.textContent || '');
+                const head = document.createElement('div');
+                head.className = 'viewer-drawer-head';
+                head.innerHTML = `<span>${isNotes ? 'สรุปสถานที่เกิดเหตุ & เนื้อหา' : 'ความหมายรหัส CPM'}</span><button type="button" aria-label="ปิด">✕</button>`;
+                head.title = wTitle;
+                head.querySelector('button').addEventListener('click', () => el.classList.add('hidden'));
+                el.prepend(head);
+            }
+            const m = el.id.match(/^chart(\d+)-inline-notes$/);
+            if (m) {
+                const t = $(`btn-chart${m[1]}-toggle-notes-txt`);
+                if (t) labelBase[el.id] = { t, base: t.textContent.replace(/^ซ่อน/, 'แสดง') };
+            }
         });
 
-        if (countEl) countEl.textContent = `แสดง ${rows.length} จาก ${_cachedActivityLogs.length} รายการ`;
+        const obs = new MutationObserver((muts) => {
+            muts.forEach(mu => {
+                const el = mu.target;
+                if (!el.classList.contains('hidden')) {
+                    drawerEls.forEach(o => { if (o !== el && !o.classList.contains('hidden')) o.classList.add('hidden'); });
+                    el.scrollTop = 0;
+                }
+            });
+            syncPanelSpace();
+            Object.entries(labelBase).forEach(([id, o]) => {
+                const hidden = $(id).classList.contains('hidden');
+                o.t.textContent = hidden ? o.base : o.base.replace(/^แสดง/, 'ซ่อน');
+            });
+        });
+        drawerEls.forEach(el => obs.observe(el, { attributes: true, attributeFilter: ['class'] }));
+        const sizeObs = new ResizeObserver(syncPanelSpace);
+        drawerEls.forEach(el => sizeObs.observe(el));
 
-        if (rows.length === 0) {
-            tbody.innerHTML = `<tr><td colspan="5" class="py-10 text-center text-slate-400">ยังไม่มีบันทึกความเคลื่อนไหวที่ตรงกับเงื่อนไข</td></tr>`;
-            return;
-        }
-
-        tbody.innerHTML = rows.map(it => {
-            const meta = ACTIVITY_LABELS[it.event_type] || { label: it.event_type, cls: 'bg-slate-100 text-slate-800' };
-            const dtStr = it.created_at ? new Date(it.created_at).toLocaleString('th-TH') : '-';
-            return `
-                <tr class="hover:bg-slate-50">
-                    <td class="py-2.5 px-3 whitespace-nowrap text-slate-600 font-mono text-[11px]">${esc(dtStr)}</td>
-                    <td class="py-2.5 px-3">
-                        <div class="font-bold text-slate-900">${esc(it.full_name || it.username)}</div>
-                        <div class="text-[11px] text-slate-500 font-mono">@${esc(it.username)}${it.email ? ` • ${esc(it.email)}` : ''}</div>
-                    </td>
-                    <td class="py-2.5 px-3 text-center">
-                        <span class="px-2 py-0.5 rounded-full text-[10px] font-bold ${meta.cls}">${esc(meta.label)}</span>
-                    </td>
-                    <td class="py-2.5 px-3 text-slate-700">${esc(it.detail || '-')}</td>
-                    <td class="py-2.5 px-3 text-center">
-                        <span class="px-1.5 py-0.5 rounded text-[10px] font-bold ${it.role === 'admin' ? 'bg-indigo-100 text-indigo-800' : 'bg-slate-100 text-slate-600'}">${esc(String(it.role || 'user').toUpperCase())}</span>
-                    </td>
-                </tr>
-            `;
-        }).join('');
+        document.addEventListener('keydown', (e) => {
+            if (e.key === 'Escape') drawerEls.forEach(el => el.classList.add('hidden'));
+        });
     }
 
-    window.openActivityLogModal = async function () {
-        if (!currentLoggedInUser || currentLoggedInUser.role !== 'admin') {
-            showToast('เฉพาะผู้ดูแลระบบ (Admin) เท่านั้นที่ดูความเคลื่อนไหวผู้ใช้ได้');
-            return;
-        }
-        let modal = $('activity-log-modal');
-        if (!modal) {
-            modal = document.createElement('div');
-            modal.id = 'activity-log-modal';
-            modal.className = 'fixed inset-0 z-[78] hidden bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4 no-print';
-            modal.innerHTML = `
-                <div class="bg-white rounded-2xl max-w-5xl w-full max-h-[88vh] shadow-2xl border border-slate-200 flex flex-col overflow-hidden">
-                    <div class="px-5 py-3.5 bg-teal-900 text-white flex items-center justify-between shrink-0">
-                        <div class="flex items-center gap-2.5">
-                            <i data-lucide="activity" class="w-5 h-5 text-teal-300"></i>
-                            <div>
-                                <h3 class="font-bold text-sm sm:text-base">ประวัติความเคลื่อนไหวและการเข้าใช้งานระบบ (User Activity Logs)</h3>
-                                <p class="text-[11px] text-teal-200">บันทึกการเข้าสู่ระบบ สมัครสมาชิก ยืนยันอีเมล อัปโหลดไฟล์ และการจัดการข้อมูลทั้งหมด</p>
-                            </div>
-                        </div>
-                        <button type="button" onclick="document.getElementById('activity-log-modal').classList.add('hidden')" class="p-1 text-teal-200 hover:text-white rounded-lg">
-                            <i data-lucide="x" class="w-5 h-5"></i>
-                        </button>
-                    </div>
-                    <div class="p-4 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 text-xs shrink-0">
-                        <div class="flex flex-wrap items-center gap-2 flex-1">
-                            <input type="text" id="actlog-search" placeholder="ค้นหาชื่อผู้ใช้, อีเมล, รายละเอียด..." class="w-full sm:w-64 bg-white border border-slate-300 rounded-lg px-3 py-1.5 text-xs">
-                            <select id="actlog-event-filter" class="bg-white border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-slate-700">
-                                <option value="ALL">ทุกประเภทกิจกรรม</option>
-                                <option value="LOGIN">เข้าสู่ระบบ (Login)</option>
-                                <option value="LOGOUT">ออกจากระบบ (Logout)</option>
-                                <option value="REGISTER">สมัครสมาชิกใหม่</option>
-                                <option value="EMAIL_VERIFIED">ยืนยันอีเมลสำเร็จ</option>
-                                <option value="UPLOAD_EXCEL">อัปโหลดไฟล์ Excel</option>
-                                <option value="SAVE_SNAPSHOT">บันทึกรายงาน/แชร์ลิงก์</option>
-                                <option value="ADMIN_USER_UPDATE">แก้ไขสิทธิ์/ข้อมูลผู้ใช้</option>
-                            </select>
-                            <button type="button" id="btn-actlog-refresh" class="px-3 py-1.5 bg-teal-700 hover:bg-teal-800 text-white font-bold rounded-lg">รีเฟรช</button>
-                        </div>
-                        <span id="actlog-count-pill" class="px-2.5 py-1 rounded-full bg-teal-100 text-teal-900 font-bold text-[11px]">กำลังโหลด...</span>
-                    </div>
-                    <div class="overflow-y-auto flex-1">
-                        <table class="w-full text-left border-collapse text-xs">
-                            <thead class="sticky top-0 bg-slate-800 text-white text-[11px]">
-                                <tr>
-                                    <th class="py-2.5 px-3">วัน-เวลา</th>
-                                    <th class="py-2.5 px-3">ผู้ใช้งาน / อีเมล</th>
-                                    <th class="py-2.5 px-3 text-center">กิจกรรม</th>
-                                    <th class="py-2.5 px-3">รายละเอียด</th>
-                                    <th class="py-2.5 px-3 text-center">สิทธิ์</th>
-                                </tr>
-                            </thead>
-                            <tbody id="actlog-tbody" class="divide-y divide-slate-200 bg-white"></tbody>
-                        </table>
-                    </div>
-                </div>
-            `;
-            document.body.appendChild(modal);
-            $('actlog-search').addEventListener('input', renderActivityLogRows);
-            $('actlog-event-filter').addEventListener('change', renderActivityLogRows);
-            $('btn-actlog-refresh').addEventListener('click', async () => {
-                $('actlog-tbody').innerHTML = `<tr><td colspan="5" class="py-8 text-center text-slate-400">กำลังโหลดข้อมูล...</td></tr>`;
-                _cachedActivityLogs = await fetchAllActivityLogs();
-                renderActivityLogRows();
-            });
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', initDrawers);
+    else initDrawers();
+
+    window.enterViewerMode = function (record, vis, ui) {
+        vis = vis || {}; ui = ui || {};
+        ROOT.classList.add('viewer-mode');
+        ROOT.classList.remove('viewer-loading');
+        document.title = record.title || document.title;
+        window._viewerRecord = record;
+
+        buildMasthead(record);
+
+        const chartsOn = Array.isArray(vis.charts) ? vis.charts.length > 0 : true;
+        const customOn = vis.custom !== false && Array.isArray(customChartConfigs) && customChartConfigs.some(c => !c.hidden);
+        const show = { 1: chartsOn, 2: vis.pivot !== false, 3: vis.heatmap !== false, 4: vis.ptc !== false, 5: customOn };
+        for (let i = 1; i <= 5; i++) $(`tab-content-${i}`)?.classList.toggle('hidden', !show[i]);
+
+        const logBtn = $('btn-toggle-incident-log');
+        const logCard = logBtn ? logBtn.closest('#dashboard-workspace > div') : null;
+        if (logCard) {
+            if (vis.incidentLog !== false) {
+                logCard.classList.remove('no-print');
+                logCard.id = 'incident-log-card';
+            } else {
+                logCard.classList.add('viewer-hide');
+            }
         }
 
-        modal.classList.remove('hidden');
+        $('btn-toggle-pareto3d')?.closest('#dashboard-workspace .overflow-hidden')?.classList.add('viewer-hide');
+        $('pivot-hide-leaf-nums')?.closest('label')?.classList.add('viewer-hide');
+        $('heatmap-row-dim')?.closest('.bg-slate-50')?.classList.add('viewer-hide');
+
+        [['chart8-cpm-filter', ui.chart8CpmFilter], ['chart13-cpm-filter', ui.chart13CpmFilter]].forEach(([id, v]) => {
+            const el = $(id);
+            if (el && v && [...el.options].some(o => o.value === v)) el.value = v;
+        });
+
+        [renderCharts, renderPivotTable, renderInteractiveHeatmap, renderPTCRecommendations, renderCustomChartsGrid, renderTable]
+            .forEach(fn => { try { fn(); } catch (e) { console.warn(e); } });
+
+        initDrawers();
+        stripChartNumbers();
+        const grid = $('custom-charts-grid');
+        if (grid && !grid._vObs) {
+            grid._vObs = new MutationObserver(() => stripChartNumbers());
+            grid._vObs.observe(grid, { childList: true, subtree: true });
+        }
         if (typeof lucide !== 'undefined') lucide.createIcons();
-        $('actlog-tbody').innerHTML = `<tr><td colspan="5" class="py-8 text-center text-slate-400">กำลังดึงข้อมูลความเคลื่อนไหว...</td></tr>`;
-        _cachedActivityLogs = await fetchAllActivityLogs();
-        renderActivityLogRows();
+        setTimeout(() => window.dispatchEvent(new Event('resize')), 60);
+        window.scrollTo(0, 0);
+    };
+
+    window.viewerFail = function (msg) {
+        if (!ROOT.classList.contains('viewer-mode')) return;
+        const o = $('viewer-loading');
+        if (o) o.innerHTML = `<div class="vl-box"><div class="vl-title">${escapeOnePageHtml(msg)}</div><div>กรุณาตรวจสอบลิงก์ หรือติดต่อผู้จัดทำรายงาน</div></div>`;
+        ROOT.classList.add('viewer-loading');
+    };
+
+    window.openSharedReportViewer = function (id) {
+        if (/^https?:$/.test(location.protocol)) {
+            window.open(`${location.href.split('?')[0].split('#')[0]}?view=${encodeURIComponent(id)}`, '_blank');
+        } else {
+            loadSharedReportFromSupabase(id);
+        }
+    };
+
+    window.toggleViewerFilters = function () {
+        const open = ROOT.classList.toggle('viewer-show-filters');
+        const btn = $('btn-viewer-filters');
+        if (!btn) return;
+        btn.setAttribute('aria-expanded', String(open));
+        btn.querySelector('span').textContent = open ? 'ซ่อนตัวกรอง' : 'แสดงตัวกรอง';
+    };
+
+    window.viewerPrint = function () {
+        const old = document.title;
+        document.title = window._viewerRecord?.title || old;
+        drawerEls.forEach(el => el.classList.add('hidden'));
+        setTimeout(() => {
+            window.print();
+            setTimeout(() => { document.title = old; }, 600);
+        }, 80);
+    };
+
+    window.viewerDownloadData = function () {
+        const rows = (typeof rawData !== 'undefined' && rawData.length) ? rawData : filteredData;
+        if (!rows || !rows.length) { showToast('ไม่มีข้อมูลสำหรับดาวน์โหลด'); return; }
+        const sevs = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I'];
+
+        const data = rows.map(d => ({
+            'รหัสเหตุการณ์': d.id, 'วันที่เกิดเหตุ': d.incidentDate, 'เวลา': d.incidentTime, 'เวร': d.shift,
+            'จุดบริการ/หอผู้ป่วย': d.clinic, 'หน่วยงาน': d.unit, 'ประเภทสถานที่': d.placeType, 'สถานที่เกิดเหตุ': d.place,
+            'รหัส/หมวดอุบัติการณ์': d.topicCode, 'ลักษณะความคลาดเคลื่อน (เรื่องย่อย)': d.errorType,
+            'รายละเอียดเหตุการณ์': d.detail, 'ระดับความรุนแรง': d.severity, 'การค้นพบ': d.discovery, 'คำสำคัญ': d.keyword
+        }));
+
+        const tree = {};
+        rows.forEach(d => {
+            const k = `${d.topicCode}|||${d.errorType}`;
+            if (!tree[k]) tree[k] = { 'รหัส/หมวด': d.topicCode, 'เรื่องย่อย': d.errorType, total: 0 };
+            const s = String(d.severity || '').toUpperCase();
+            tree[k][s] = (tree[k][s] || 0) + 1; tree[k].total++;
+        });
+        const pivot = Object.values(tree).sort((a, b) => b.total - a.total).map(r => {
+            const o = { 'รหัส/หมวด': r['รหัส/หมวด'], 'เรื่องย่อย': r['เรื่องย่อย'] };
+            sevs.forEach(s => { o[s] = r[s] || 0; });
+            o['รวม'] = r.total; return o;
+        });
+
+        const base = String(window._viewerRecord?.title || 'medication-error-report').replace(/[\\/:*?"<>|]+/g, '_').slice(0, 80);
+        if (typeof XLSX !== 'undefined') {
+            const wb = XLSX.utils.book_new();
+            const ws1 = XLSX.utils.json_to_sheet(data);
+            ws1['!cols'] = [12, 14, 8, 12, 20, 16, 14, 20, 18, 30, 60, 10, 16, 16].map(w => ({ wch: w }));
+            XLSX.utils.book_append_sheet(wb, ws1, 'ข้อมูลอุบัติการณ์');
+            XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(pivot), 'สรุปตามเรื่อง-ความรุนแรง');
+            XLSX.writeFile(wb, `${base}.xlsx`);
+        } else {
+            const keys = Object.keys(data[0]);
+            const csv = [keys.join(',')].concat(data.map(r => keys.map(k => `"${String(r[k] ?? '').replace(/"/g, '""')}"`).join(','))).join('\r\n');
+            const a = document.createElement('a');
+            a.href = URL.createObjectURL(new Blob(['\ufeff' + csv], { type: 'text/csv;charset=utf-8' }));
+            a.download = `${base}.csv`; a.click();
+        }
+        showToast(`ดาวน์โหลดข้อมูล ${rows.length} รายการเรียบร้อยแล้ว`);
+    };
+
+    window.viewerSaveImage = async function (ev) {
+        if (typeof html2canvas === 'undefined') { showToast('ไม่พบไลบรารีบันทึกภาพ กรุณาตรวจสอบอินเทอร์เน็ต'); return; }
+        const el = $('dashboard-workspace');
+        const btn = ev && ev.currentTarget;
+        if (btn) btn.disabled = true;
+        showToast('กำลังสร้างภาพรายงาน กรุณารอสักครู่...');
+        drawerEls.forEach(d => d.classList.add('hidden'));
+        try {
+            await new Promise(r => setTimeout(r, 120));
+            const logCard = $('btn-toggle-incident-log')?.closest('#dashboard-workspace > div');
+            const logH = (logCard && logCard.offsetParent) ? logCard.offsetHeight : 0;
+            const h = el.scrollHeight - logH, w = el.scrollWidth;
+            const scale = Math.max(0.5, Math.min(2, 15000 / h, 15000 / w));
+            const canvas = await html2canvas(el, {
+                scale, backgroundColor: '#e9eef5', useCORS: true, logging: false,
+                ignoreElements: (n) => n.classList && (
+                    n.classList.contains('viewer-drawer') || n.classList.contains('viewer-hide') ||
+                    n === logCard ||
+                    (n.matches && n.matches('[id^="btn-chart"][id$="-toggle-notes"], #cpm-meaning-toggle, [onclick^="setAllPivotExpand"]')))
+            });
+            const base = String(window._viewerRecord?.title || 'medication-error-report').replace(/[\\/:*?"<>|]+/g, '_').slice(0, 80);
+            canvas.toBlob(blob => {
+                const a = document.createElement('a');
+                a.href = URL.createObjectURL(blob); a.download = `${base}.png`; a.click();
+                setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+                showToast('บันทึกภาพรายงานเรียบร้อยแล้ว');
+            }, 'image/png');
+        } catch (e) {
+            console.error(e);
+            showToast('บันทึกภาพไม่สำเร็จ ลองใช้ปุ่มพิมพ์แล้วเลือก "บันทึกเป็น PDF" แทน');
+        } finally {
+            if (btn) btn.disabled = false;
+        }
+    };
+})();
+</script>
+<!-- ส่วนเสริมที่ 2: ยืนยันอีเมลจริง (สมัครสมาชิก / ล็อกอินครั้งแรกของบัญชีที่ยังไม่ยืนยัน / ลืมรหัสผ่าน)
+     วิธีใช้: วางต่อท้าย "ส่วนเสริมที่ 1" (patch_email_login_activity.html) ก่อน </body> ตามลำดับ -->
+<script>
+(function () {
+    'use strict';
+    const $ = (id) => document.getElementById(id);
+    const esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+    const PENDING_KEY = 'me_pending_email_purpose';
+    const log = (e, d, u) => { if (typeof window.logActivity === 'function') window.logActivity(e, d, u); };
+
+    const getEmail = (u) => String((u && (u.email || (u.permissions && u.permissions._email))) || '').trim();
+    const isVerified = (u) => {
+        if (!u) return false;
+        if (typeof u.email_verified === 'boolean') return u.email_verified;
+        return !!(u.permissions && u.permissions._verified === true);
+    };
+    const maskEmail = (e) => {
+        const [n, d] = String(e).split('@');
+        return `${(n || '').slice(0, 2)}${'*'.repeat(Math.max(1, (n || '').length - 2))}@${d || ''}`;
+    };
+
+    /* ================= 1) จำสถานะ "ยืนยันแล้ว" ใน permissions._verified ================= */
+    const prevFetch = window.syncFetchAllUsers;
+    window.syncFetchAllUsers = async function () {
+        const list = await prevFetch.apply(this, arguments);
+        (list || []).forEach(u => {
+            if (typeof u.email_verified !== 'boolean') u.email_verified = !!(u.permissions && u.permissions._verified === true);
+        });
+        return list;
+    };
+    const prevUpsert = window.syncUpsertUserToSupabase;
+    window.syncUpsertUserToSupabase = function (u) {
+        if (u && u.username !== '__system_theme_config__' && getEmail(u)) {
+            u = { ...u, permissions: { ...(u.permissions || {}), _verified: isVerified(u) } };
+        }
+        return prevUpsert.call(this, u);
     };
 
     /* ================= 2) ส่ง/ตรวจรหัสยืนยันผ่าน Supabase Auth ================= */
- 
     async function sendEmailCode(email, purpose) {
         const cfg = getSupabaseConfig();
         if (!cfg.isReady) return { ok: false, msg: 'ยังไม่ได้ตั้งค่า Supabase' };
@@ -9468,18 +11085,14 @@ Object.keys(tree).sort().forEach(l1Key => {
         p.id = 'auth-verify-panel';
         p.className = 'hidden p-6 space-y-3.5 text-xs';
         p.innerHTML = `
-              <div class="bg-sky-50 border border-sky-200 rounded-xl p-3 space-y-1">
+            <div class="bg-sky-50 border border-sky-200 rounded-xl p-3 space-y-1">
                 <div id="vp-title" class="font-bold text-sky-950 text-sm">ยืนยันอีเมลของคุณ</div>
                 <p id="vp-desc" class="text-[11px] text-sky-900"></p>
             </div>
             <div id="vp-code-wrap">
-                <div class="bg-amber-50 border border-amber-200 rounded-xl p-2.5 mb-2.5 text-[11px] text-amber-950 space-y-1">
-                    <div class="font-bold">📌 วิธีที่ 1 (แนะนำ): เปิดกล่องจดหมายอีเมลของคุณ แล้วกดปุ่ม <span class="underline">"Confirm your mail / Log In"</span> ในอีเมลได้ทันที</div>
-                    <div class="text-amber-800">หรือ <strong>วิธีที่ 2:</strong> หากในอีเมลมีรหัสตัวเลข 6 หลัก สามารถนำมากรอกในช่องด้านล่างนี้ได้</div>
-                </div>
-                <label class="block font-bold text-slate-700 mb-1">กรอกรหัสตัวเลขยืนยัน (เฉพาะกรณีได้รับรหัสตัวเลขในอีเมล)</label>
-                <input type="text" id="vp-code" inputmode="numeric" maxlength="10" autocomplete="one-time-code" placeholder="กรอกรหัสตัวเลข (ถ้ามี) หรือกดยืนยันในอีเมล" class="w-full bg-slate-50 border border-slate-300 rounded-xl px-3.5 py-2.5 text-center text-sm tracking-widest font-mono text-slate-900 focus:border-medical-600 focus:bg-white focus:outline-none">
-                <p class="text-[11px] text-slate-500 mt-1">หากไม่พบอีเมล กรุณาตรวจสอบในโฟลเดอร์ <strong>จดหมายขยะ / Spam</strong></p>
+                <label class="block font-bold text-slate-700 mb-1">รหัสยืนยันจากอีเมล *</label>
+                <input type="text" id="vp-code" inputmode="numeric" maxlength="10" autocomplete="one-time-code" placeholder="กรอกรหัสตัวเลข 6 หลัก" class="w-full bg-slate-50 border border-slate-300 rounded-xl px-3.5 py-2.5 text-center text-lg tracking-widest font-mono text-slate-900 focus:border-medical-600 focus:bg-white focus:outline-none">
+                <p class="text-[11px] text-slate-500 mt-1">หรือกดลิงก์ยืนยันในอีเมลก็ได้ (ตรวจสอบโฟลเดอร์สแปมด้วย)</p>
             </div>
             <div id="vp-pass-wrap" class="hidden">
                 <label class="block font-bold text-slate-700 mb-1">รหัสผ่านใหม่ (New Password) *</label>
@@ -9516,7 +11129,7 @@ Object.keys(tree).sort().forEach(l1Key => {
         $('vp-title').textContent = reset ? 'ตั้งรหัสผ่านใหม่ด้วยอีเมล' : 'ยืนยันอีเมลของคุณ';
         $('vp-desc').innerHTML = state.proven
             ? `ยืนยันอีเมล <b>${esc(maskEmail(state.email))}</b> สำเร็จแล้ว กรุณาตั้งรหัสผ่านใหม่`
-            : `ระบบส่งอีเมลยืนยันไปที่ <b>${esc(maskEmail(state.email))}</b> แล้ว กรุณาเปิดอีเมลและกดลิงก์ยืนยันในจดหมาย (หรือกรอกรหัสตัวเลขหากได้รับรหัส) เพื่อ${reset ? 'ตั้งรหัสผ่านใหม่' : 'เปิดใช้งานบัญชี'}`;
+            : `ระบบส่งรหัสยืนยันไปที่ <b>${esc(maskEmail(state.email))}</b> กรอกรหัสที่ได้รับเพื่อ${reset ? 'ตั้งรหัสผ่านใหม่' : 'เปิดใช้งานบัญชี'}`;
         $('vp-code-wrap').classList.toggle('hidden', !!state.proven);
         $('vp-pass-wrap').classList.toggle('hidden', !reset);
         $('vp-resend').classList.toggle('hidden', !!state.proven);
@@ -9542,15 +11155,15 @@ Object.keys(tree).sort().forEach(l1Key => {
     async function beginVerification(purpose, user) {
         const email = getEmail(user).toLowerCase();
         showVerifyPanel({ purpose, email, username: user.username });
-        setMsg('กำลังส่งอีเมลยืนยันไปยังกล่องจดหมายของคุณ...', 'info');
+        setMsg('กำลังส่งรหัสยืนยันไปยังอีเมล...', 'info');
         const r = await sendEmailCode(email, purpose);
         if (r.ok) {
-            setMsg('ส่งอีเมลเรียบร้อยแล้ว! กรุณาเปิดอีเมลแล้วกดปุ่มยืนยันในจดหมาย (ตรวจสอบโฟลเดอร์ Spam ด้วย)', 'ok');
+            setMsg('ส่งรหัสแล้ว กรุณาตรวจสอบอีเมล (รวมถึงโฟลเดอร์สแปม)', 'ok');
             startCooldown();
-            log('VERIFY_SENT', `ส่งอีเมลยืนยันไป ${email} (${purpose})`, user);
+            log('VERIFY_SENT', `ส่งรหัสยืนยันไป ${email} (${purpose})`, user);
         } else {
             setMsg(r.msg, 'err');
-      async function beginVerification(purpose, user) {  }
+        }
     }
 
     async function vpResend() {
@@ -9791,100 +11404,54 @@ Object.keys(tree).sort().forEach(l1Key => {
     }
     window.addEventListener('load', () => setTimeout(handleEmailLink, 1200));
 
-  
-   /* ================= 8) หน้าจัดการสิทธิ์ (Admin): แสดงอีเมลครบถ้วน + แก้ไขอีเมล + สถานะยืนยัน + ยืนยันให้ ================= */
+    /* ================= 8) หน้าจัดการสิทธิ์ (Admin): สถานะยืนยัน + ยืนยันให้ + เปลี่ยนอีเมลต้องยืนยันใหม่ ================= */
     const prevRenderUM = window.renderUserManagementTable;
     window.renderUserManagementTable = function () {
         prevRenderUM.apply(this, arguments);
         const rows = $('um-users-tbody')?.querySelectorAll(':scope > tr') || [];
         usersDirectoryCache.forEach((u, i) => {
-            const firstTd = rows[i]?.querySelector('td');
-            if (!firstTd) return;
-            const em = getEmail(u);
+            if (!getEmail(u)) return;
+            const holder = rows[i]?.querySelector('td')?.lastElementChild;
+            if (!holder) return;
             const ok = isVerified(u);
-
-            const emailBlock = document.createElement('div');
-            emailBlock.className = 'mt-1.5 pt-1.5 border-t border-slate-200/80 space-y-1 text-[11px]';
-            if (em) {
-                emailBlock.innerHTML = `
-                    <div class="flex items-center gap-1 text-slate-700 break-all">
-                        <span class="text-slate-500 shrink-0">Email:</span>
-                        <strong class="text-sky-900 select-all">${esc(em)}</strong>
-                        <button type="button" onclick="adminEditUserEmailInline('${esc(u.username)}')" class="ml-auto text-[10px] font-bold text-indigo-700 hover:underline shrink-0">แก้ไข</button>
-                    </div>
-                    <div class="flex items-center gap-1.5">
-                        ${ok
-                            ? `<span class="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[10px] font-bold">✓ ยืนยันอีเมลแล้ว</span>`
-                            : `<span class="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[10px] font-bold">⏳ รอยืนยันอีเมล</span>
-                               <button type="button" onclick="adminForceVerify('${esc(u.username)}')" class="px-1.5 py-0.5 rounded bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 text-[10px] font-bold text-indigo-700">ยืนยันให้</button>`
-                        }
-                    </div>
-                `;
-            } else {
-                emailBlock.innerHTML = `
-                    <div class="flex items-center justify-between text-slate-400">
-                        <span>Email: <em>ยังไม่ได้ระบุ</em></span>
-                        <button type="button" onclick="adminEditUserEmailInline('${esc(u.username)}')" class="text-[10px] font-bold text-indigo-700 hover:underline">+ เพิ่มอีเมล</button>
-                    </div>
-                `;
-            }
-            firstTd.appendChild(emailBlock);
+            const span = document.createElement('span');
+            span.className = 'flex items-center gap-1.5';
+            span.innerHTML = ok
+                ? `<span class="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[10px] font-bold">ยืนยันแล้ว</span>`
+                : `<span class="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[10px] font-bold">รอยืนยัน</span>
+                   <button type="button" onclick="adminForceVerify('${esc(u.username)}')" class="text-[10px] font-bold text-indigo-700 hover:underline">ยืนยันให้</button>`;
+            holder.appendChild(span);
         });
-    };
-
-    window.adminEditUserEmailInline = function (username) {
-        const u = usersDirectoryCache.find(x => x.username === username);
-        if (!u) return;
-        const container = event?.target?.closest('div')?.parentElement;
-        if (!container) return;
-        const curEmail = getEmail(u);
-        container.innerHTML = `
-            <div class="flex items-center gap-1 pt-1">
-                <input type="email" id="um-edit-email-${esc(username)}" value="${esc(curEmail)}" placeholder="name@hospital.go.th" class="w-full bg-white border border-indigo-400 rounded px-1.5 py-0.5 text-[11px] text-slate-900">
-                <button type="button" onclick="saveAdminEditedEmail('${esc(username)}')" class="px-1.5 py-0.5 bg-emerald-600 text-white rounded text-[10px] font-bold shrink-0">บันทึก</button>
-                <button type="button" onclick="renderUserManagementTable()" class="px-1.5 py-0.5 bg-slate-200 text-slate-700 rounded text-[10px] shrink-0">ยกเลิก</button>
-            </div>
-        `;
-        document.getElementById(`um-edit-email-${username}`)?.focus();
-    };
-
-    window.saveAdminEditedEmail = async function (username) {
-        const input = document.getElementById(`um-edit-email-${username}`);
-        const newEmail = (input?.value || '').trim().toLowerCase();
-        if (newEmail && !EMAIL_RE.test(newEmail)) {
-            showToast('รูปแบบอีเมลไม่ถูกต้อง');
-            return;
-        }
-        const u = usersDirectoryCache.find(x => x.username === username);
-        if (!u) return;
-        const oldEmail = getEmail(u);
-        u.email = newEmail;
-        if (!u.permissions) u.permissions = { ...DEFAULT_USER_PERMISSIONS };
-        u.permissions._email = newEmail;
-        if (newEmail !== oldEmail) {
-            u.email_verified = false;
-            u.permissions._verified = false;
-        }
-        saveLocalUsersStore(usersDirectoryCache);
-        await syncUpsertUserToSupabase(u);
-        renderUserManagementTable();
-        showToast(newEmail ? `บันทึกอีเมลของ ${username} เรียบร้อยแล้ว` : `ลบอีเมลของ ${username} แล้ว`);
-        log('ADMIN_USER_UPDATE', `แก้ไขอีเมลของ ${username} เป็น ${newEmail || '(ว่าง)'}`);
     };
 
     window.adminForceVerify = async function (username) {
         if (!currentLoggedInUser || currentLoggedInUser.role !== 'admin') return;
+        if (!confirm(`ยืนยันอีเมลของ "${username}" แทนผู้ใช้ (ใช้เมื่อระบบส่งอีเมลไม่ได้)?`)) return;
         const u = usersDirectoryCache.find(x => x.username === username);
         if (!u) return;
         u.email_verified = true;
-        if (!u.permissions) u.permissions = { ...DEFAULT_USER_PERMISSIONS };
-        u.permissions._verified = true;
         saveLocalUsersStore(usersDirectoryCache);
         await syncUpsertUserToSupabase(u);
         renderUserManagementTable();
-        showToast(`ยืนยันอีเมลของ ${username} แทนผู้ใช้เรียบร้อยแล้ว`);
-        log('ADMIN_VERIFY_EMAIL', `ยืนยันอีเมลแทนผู้ใช้: ${username}`);
+        showToast(`ยืนยันอีเมลของ ${username} แทนผู้ใช้แล้ว`);
+        log('ADMIN_VERIFY_EMAIL', username);
     };
+
+    const prevSetEmail = window.adminSetUserEmail;
+    if (typeof prevSetEmail === 'function') {
+        window.adminSetUserEmail = async function (username) {
+            const before = usersDirectoryCache.find(x => x.username === username);
+            const oldEmail = before ? getEmail(before) : '';
+            await prevSetEmail.apply(this, arguments);
+            const u = usersDirectoryCache.find(x => x.username === username);
+            if (u && getEmail(u) !== oldEmail) {
+                u.email_verified = false;      // เปลี่ยนอีเมล = ต้องยืนยันใหม่
+                saveLocalUsersStore(usersDirectoryCache);
+                await syncUpsertUserToSupabase(u);
+                renderUserManagementTable();
+            }
+        };
+    }
 })();
 </script>
 <!-- ส่วนที่ 3: ตัวช่วยเติมช่องอีเมลในฟอร์มสมัคร + ปุ่มความเคลื่อนไหวผู้ใช้ ให้ปรากฏแน่นอน (ทำซ้ำได้ ไม่สร้างซ้ำ) -->
