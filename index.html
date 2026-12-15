@@ -10994,6 +10994,465 @@ function togglePasswordVisibility(inputId, btnEl) {
     };
 })();
 </script>
+<!-- ส่วนเสริมที่ 2: ยืนยันอีเมลจริง (สมัครสมาชิก / ล็อกอินครั้งแรกของบัญชีที่ยังไม่ยืนยัน / ลืมรหัสผ่าน)
+     วิธีใช้: วางต่อท้าย "ส่วนเสริมที่ 1" (patch_email_login_activity.html) ก่อน </body> ตามลำดับ -->
+<script>
+(function () {
+    'use strict';
+    const $ = (id) => document.getElementById(id);
+    const esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+    const PENDING_KEY = 'me_pending_email_purpose';
+    const log = (e, d, u) => { if (typeof window.logActivity === 'function') window.logActivity(e, d, u); };
 
+    const getEmail = (u) => String((u && (u.email || (u.permissions && u.permissions._email))) || '').trim();
+    const isVerified = (u) => {
+        if (!u) return false;
+        if (typeof u.email_verified === 'boolean') return u.email_verified;
+        return !!(u.permissions && u.permissions._verified === true);
+    };
+    const maskEmail = (e) => {
+        const [n, d] = String(e).split('@');
+        return `${(n || '').slice(0, 2)}${'*'.repeat(Math.max(1, (n || '').length - 2))}@${d || ''}`;
+    };
+
+    /* ================= 1) จำสถานะ "ยืนยันแล้ว" ใน permissions._verified ================= */
+    const prevFetch = window.syncFetchAllUsers;
+    window.syncFetchAllUsers = async function () {
+        const list = await prevFetch.apply(this, arguments);
+        (list || []).forEach(u => {
+            if (typeof u.email_verified !== 'boolean') u.email_verified = !!(u.permissions && u.permissions._verified === true);
+        });
+        return list;
+    };
+    const prevUpsert = window.syncUpsertUserToSupabase;
+    window.syncUpsertUserToSupabase = function (u) {
+        if (u && u.username !== '__system_theme_config__' && getEmail(u)) {
+            u = { ...u, permissions: { ...(u.permissions || {}), _verified: isVerified(u) } };
+        }
+        return prevUpsert.call(this, u);
+    };
+
+    /* ================= 2) ส่ง/ตรวจรหัสยืนยันผ่าน Supabase Auth ================= */
+    async function sendEmailCode(email, purpose) {
+        const cfg = getSupabaseConfig();
+        if (!cfg.isReady) return { ok: false, msg: 'ยังไม่ได้ตั้งค่า Supabase' };
+        let url = `${cfg.url}/auth/v1/otp`;
+        if (/^https?:$/.test(location.protocol)) url += `?redirect_to=${encodeURIComponent(location.origin + location.pathname)}`;
+        try {
+            const res = await fetch(url, {
+                method: 'POST',
+                headers: sbAuthHeaders(cfg, { 'Content-Type': 'application/json' }),
+                body: JSON.stringify({ email, create_user: true })
+            });
+            if (res.ok) {
+                localStorage.setItem(PENDING_KEY, JSON.stringify({ email, purpose, ts: Date.now() }));
+                return { ok: true };
+            }
+            const err = await res.json().catch(() => ({}));
+            const code = String(err.error_code || err.code || '');
+            if (res.status === 429 || /rate_limit/.test(code)) return { ok: false, msg: 'ส่งอีเมลถี่เกินกำหนด (จำกัดโดย Supabase) กรุณารอสักครู่แล้วกด "ส่งรหัสอีกครั้ง"' };
+            return { ok: false, msg: 'ส่งอีเมลไม่สำเร็จ: ' + String(err.msg || err.message || res.status).slice(0, 120) };
+        } catch (e) {
+            return { ok: false, msg: 'เชื่อมต่อเซิร์ฟเวอร์ไม่ได้ กรุณาตรวจสอบอินเทอร์เน็ต' };
+        }
+    }
+
+    async function verifyEmailCode(email, token) {
+        const cfg = getSupabaseConfig();
+        for (const type of ['email', 'signup', 'magiclink']) {
+            try {
+                const res = await fetch(`${cfg.url}/auth/v1/verify`, {
+                    method: 'POST',
+                    headers: sbAuthHeaders(cfg, { 'Content-Type': 'application/json' }),
+                    body: JSON.stringify({ type, email, token })
+                });
+                if (!res.ok) continue;
+                const data = await res.json().catch(() => ({}));
+                if (data.access_token || String(data.user?.email || '').toLowerCase() === email) return true;
+            } catch (e) {}
+        }
+        return false;
+    }
+
+    /* ================= 3) หน้าจอกรอกรหัสยืนยัน ================= */
+    let VS = null;           // {purpose:'register'|'login'|'reset', email, username, proven}
+    let cooldownTimer = null;
+
+    function buildPanel() {
+        if ($('auth-verify-panel')) return;
+        const p = document.createElement('div');
+        p.id = 'auth-verify-panel';
+        p.className = 'hidden p-6 space-y-3.5 text-xs';
+        p.innerHTML = `
+            <div class="bg-sky-50 border border-sky-200 rounded-xl p-3 space-y-1">
+                <div id="vp-title" class="font-bold text-sky-950 text-sm">ยืนยันอีเมลของคุณ</div>
+                <p id="vp-desc" class="text-[11px] text-sky-900"></p>
+            </div>
+            <div id="vp-code-wrap">
+                <label class="block font-bold text-slate-700 mb-1">รหัสยืนยันจากอีเมล *</label>
+                <input type="text" id="vp-code" inputmode="numeric" maxlength="10" autocomplete="one-time-code" placeholder="กรอกรหัสตัวเลข 6 หลัก" class="w-full bg-slate-50 border border-slate-300 rounded-xl px-3.5 py-2.5 text-center text-lg tracking-widest font-mono text-slate-900 focus:border-medical-600 focus:bg-white focus:outline-none">
+                <p class="text-[11px] text-slate-500 mt-1">หรือกดลิงก์ยืนยันในอีเมลก็ได้ (ตรวจสอบโฟลเดอร์สแปมด้วย)</p>
+            </div>
+            <div id="vp-pass-wrap" class="hidden">
+                <label class="block font-bold text-slate-700 mb-1">รหัสผ่านใหม่ (New Password) *</label>
+                <input type="password" id="vp-newpass" minlength="4" placeholder="ตั้งรหัสผ่านใหม่อย่างน้อย 4 ตัวอักษร" class="w-full bg-slate-50 border border-slate-300 rounded-xl px-3.5 py-2.5 text-sm text-slate-900 focus:border-medical-600 focus:bg-white focus:outline-none">
+            </div>
+            <div id="vp-msg" class="hidden p-2.5 rounded-xl font-semibold text-xs"></div>
+            <div class="flex items-center gap-2 pt-1">
+                <button type="button" id="vp-back" class="w-1/4 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold rounded-xl">กลับ</button>
+                <button type="button" id="vp-resend" class="w-1/3 py-2.5 bg-white border border-slate-300 hover:bg-slate-50 text-slate-700 font-bold rounded-xl">ส่งรหัสอีกครั้ง</button>
+                <button type="button" id="vp-submit" class="flex-1 py-2.5 bg-medical-700 hover:bg-medical-800 text-white font-bold rounded-xl shadow">ยืนยัน</button>
+            </div>`;
+        $('auth-card-container').appendChild(p);
+        $('vp-submit').onclick = vpSubmit;
+        $('vp-resend').onclick = vpResend;
+        $('vp-back').onclick = () => { VS = null; switchAuthTab('LOGIN'); };
+        $('vp-code').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); vpSubmit(); } });
+        $('vp-newpass').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); vpSubmit(); } });
+    }
+
+    function setMsg(text, type) {
+        const el = $('vp-msg');
+        if (!el) return;
+        const cls = { ok: 'bg-emerald-50 border border-emerald-200 text-emerald-800', err: 'bg-rose-50 border border-rose-200 text-rose-700', info: 'bg-slate-50 border border-slate-200 text-slate-700' };
+        el.className = `p-2.5 rounded-xl font-semibold text-xs ${cls[type] || cls.info}`;
+        el.textContent = text;
+    }
+
+    function showVerifyPanel(state) {
+        buildPanel();
+        VS = state;
+        ['auth-login-form', 'auth-register-form', 'auth-forgot-form'].forEach(id => $(id)?.classList.add('hidden'));
+        $('auth-verify-panel').classList.remove('hidden');
+        const reset = state.purpose === 'reset';
+        $('vp-title').textContent = reset ? 'ตั้งรหัสผ่านใหม่ด้วยอีเมล' : 'ยืนยันอีเมลของคุณ';
+        $('vp-desc').innerHTML = state.proven
+            ? `ยืนยันอีเมล <b>${esc(maskEmail(state.email))}</b> สำเร็จแล้ว กรุณาตั้งรหัสผ่านใหม่`
+            : `ระบบส่งรหัสยืนยันไปที่ <b>${esc(maskEmail(state.email))}</b> กรอกรหัสที่ได้รับเพื่อ${reset ? 'ตั้งรหัสผ่านใหม่' : 'เปิดใช้งานบัญชี'}`;
+        $('vp-code-wrap').classList.toggle('hidden', !!state.proven);
+        $('vp-pass-wrap').classList.toggle('hidden', !reset);
+        $('vp-resend').classList.toggle('hidden', !!state.proven);
+        $('vp-code').value = '';
+        $('vp-newpass').value = '';
+        $('vp-msg').classList.add('hidden');
+    }
+
+    function startCooldown() {
+        const btn = $('vp-resend');
+        if (!btn) return;
+        clearInterval(cooldownTimer);
+        let left = 60;
+        btn.disabled = true;
+        const tick = () => {
+            if (left <= 0) { clearInterval(cooldownTimer); btn.disabled = false; btn.textContent = 'ส่งรหัสอีกครั้ง'; return; }
+            btn.textContent = `ส่งใหม่ใน ${left--} วิ`;
+        };
+        tick();
+        cooldownTimer = setInterval(tick, 1000);
+    }
+
+    async function beginVerification(purpose, user) {
+        const email = getEmail(user).toLowerCase();
+        showVerifyPanel({ purpose, email, username: user.username });
+        setMsg('กำลังส่งรหัสยืนยันไปยังอีเมล...', 'info');
+        const r = await sendEmailCode(email, purpose);
+        if (r.ok) {
+            setMsg('ส่งรหัสแล้ว กรุณาตรวจสอบอีเมล (รวมถึงโฟลเดอร์สแปม)', 'ok');
+            startCooldown();
+            log('VERIFY_SENT', `ส่งรหัสยืนยันไป ${email} (${purpose})`, user);
+        } else {
+            setMsg(r.msg, 'err');
+        }
+    }
+
+    async function vpResend() {
+        if (!VS || VS.proven) return;
+        const btn = $('vp-resend');
+        btn.disabled = true;
+        setMsg('กำลังส่งรหัสใหม่...', 'info');
+        const r = await sendEmailCode(VS.email, VS.purpose);
+        if (r.ok) { setMsg('ส่งรหัสใหม่แล้ว (รหัสเก่าจะใช้ไม่ได้)', 'ok'); startCooldown(); }
+        else { setMsg(r.msg, 'err'); btn.disabled = false; }
+    }
+
+    function finishLogin(user, evt, detail) {
+        currentLoggedInUser = user;
+        sessionStorage.setItem('me_active_session_user', JSON.stringify(user));
+        sessionStorage.setItem('me_log_open_marked', '1');
+        $('auth-verify-panel')?.classList.add('hidden');
+        hideAuthGateScreen();
+        applyUserPermissionsToUI();
+        applyFilters();
+        showToast(`ยินดีต้อนรับ ${user.full_name || user.username}`);
+        log(evt, detail);
+    }
+
+    async function vpSubmit() {
+        if (!VS) return;
+        const btn = $('vp-submit');
+        btn.disabled = true;
+        try {
+            let pw = '';
+            if (VS.purpose === 'reset') {
+                pw = ($('vp-newpass').value || '').trim();
+                if (pw.length < 4) return setMsg('รหัสผ่านใหม่ต้องมีอย่างน้อย 4 ตัวอักษร', 'err');
+            }
+            if (!VS.proven) {
+                const code = ($('vp-code').value || '').trim();
+                if (!/^\d{6,10}$/.test(code)) return setMsg('กรุณากรอกรหัสตัวเลขที่ได้รับทางอีเมล (6 หลักขึ้นไป)', 'err');
+                setMsg('กำลังตรวจสอบรหัส...', 'info');
+                if (!(await verifyEmailCode(VS.email, code))) return setMsg('รหัสไม่ถูกต้องหรือหมดอายุ กรุณาตรวจสอบหรือกด "ส่งรหัสอีกครั้ง"', 'err');
+            }
+            const users = await syncFetchAllUsers();
+            const user = users.find(u => u.username === VS.username);
+            if (!user) return setMsg('ไม่พบบัญชีผู้ใช้นี้ในระบบ', 'err');
+            if (getEmail(user).toLowerCase() !== VS.email) return setMsg('อีเมลของบัญชีถูกเปลี่ยนแล้ว กรุณาเริ่มขั้นตอนใหม่', 'err');
+
+            user.email_verified = true;
+            if (pw) user.password = pw;
+            saveLocalUsersStore(users);
+            await syncUpsertUserToSupabase(user);
+            localStorage.removeItem(PENDING_KEY);
+            clearInterval(cooldownTimer);
+            log('EMAIL_VERIFIED', VS.email, user);
+
+            if (VS.purpose === 'reset') {
+                log('PASSWORD_RESET', 'ตั้งรหัสผ่านใหม่ผ่านการยืนยันอีเมล', user);
+                const uname = user.username;
+                VS = null;
+                switchAuthTab('LOGIN');
+                if ($('login-username')) $('login-username').value = uname;
+                showToast('ตั้งรหัสผ่านใหม่เรียบร้อยแล้ว กรุณาเข้าสู่ระบบ');
+            } else {
+                VS = null;
+                finishLogin(user, 'LOGIN', 'ยืนยันอีเมลแล้วเข้าสู่ระบบ');
+            }
+        } finally {
+            btn.disabled = false;
+        }
+    }
+
+    // ซ่อนหน้ากรอกรหัสเมื่อสลับแท็บอื่น
+    const prevSwitchTab = window.switchAuthTab;
+    window.switchAuthTab = function () {
+        $('auth-verify-panel')?.classList.add('hidden');
+        return prevSwitchTab.apply(this, arguments);
+    };
+
+    /* ================= 4) ล็อกอิน: บัญชีที่มีอีเมลแต่ยังไม่ยืนยัน ต้องยืนยันก่อน ================= */
+    window.handleAuthLogin = async function (event) {
+        event.preventDefault();
+        const ident = ($('login-username')?.value || '').trim().toLowerCase();
+        const password = ($('login-password')?.value || '').trim();
+        const errEl = $('login-error-msg');
+        const btn = $('btn-auth-login-submit');
+        if (btn) btn.disabled = true;
+        try {
+            const users = await syncFetchAllUsers();
+            const found = users.find(u =>
+                (String(u.username).toLowerCase() === ident || getEmail(u).toLowerCase() === ident) && u.password === password);
+            if (!found) {
+                if (errEl) { errEl.textContent = 'ชื่อผู้ใช้/อีเมล หรือรหัสผ่านไม่ถูกต้อง กรุณาลองใหม่อีกครั้ง'; errEl.classList.remove('hidden'); }
+                log('LOGIN_FAIL', `ระบุ: ${ident}`, { username: ident, full_name: '' });
+                return;
+            }
+            errEl?.classList.add('hidden');
+            if (found.role !== 'admin' && getEmail(found) && !isVerified(found)) {
+                log('LOGIN_BLOCKED', 'อีเมลยังไม่ได้ยืนยัน', found);
+                await beginVerification('login', found);
+                return;
+            }
+            finishLogin(found, 'LOGIN', ident.includes('@') ? 'เข้าสู่ระบบด้วยอีเมล' : 'เข้าสู่ระบบด้วยชื่อผู้ใช้');
+        } finally {
+            if (btn) btn.disabled = false;
+        }
+    };
+
+    /* ================= 5) สมัครสมาชิก: สร้างบัญชี (ยังไม่ยืนยัน) แล้วส่งรหัสทันที ================= */
+    window.handleAuthRegister = async function (event) {
+        event.preventDefault();
+        const fullName = ($('reg-fullname')?.value || '').trim();
+        const username = ($('reg-username')?.value || '').trim().toLowerCase();
+        const email = ($('reg-email')?.value || '').trim().toLowerCase();
+        const password = ($('reg-password')?.value || '').trim();
+        const errEl = $('reg-error-msg');
+        const btn = $('btn-auth-reg-submit');
+        const fail = (msg) => { if (errEl) { errEl.textContent = msg; errEl.classList.remove('hidden'); } };
+
+        if (!/^[a-z0-9_.-]{3,30}$/.test(username)) return fail('Username ต้องเป็นภาษาอังกฤษตัวเล็ก ตัวเลข หรือ _ . - ความยาว 3-30 ตัวอักษร');
+        if (!EMAIL_RE.test(email)) return fail('รูปแบบอีเมลไม่ถูกต้อง กรุณากรอกอีเมลที่ใช้งานจริง');
+
+        if (btn) btn.disabled = true;
+        errEl?.classList.add('hidden');
+        try {
+            const cfg = getSupabaseConfig();
+            if (cfg.isReady) {
+                try {
+                    const r1 = await fetch(`${cfg.url}/rest/v1/me_app_users?username=ilike.${encodeURIComponent(username)}&select=username`, { headers: sbAuthHeaders(cfg) });
+                    if (r1.ok && (await r1.json()).length) return fail(`ชื่อผู้ใช้ "${username}" ถูกใช้งานแล้ว กรุณาตั้งชื่อใหม่`);
+                    const r2 = await fetch(`${cfg.url}/rest/v1/me_app_users?permissions->>_email=eq.${encodeURIComponent(email)}&select=username`, { headers: sbAuthHeaders(cfg) });
+                    if (r2.ok && (await r2.json()).length) return fail('อีเมลนี้ถูกใช้สมัครสมาชิกแล้ว');
+                } catch (e) {}
+            }
+            const users = await syncFetchAllUsers();
+            if (users.some(u => String(u.username).toLowerCase() === username) || username === '__system_theme_config__') return fail(`ชื่อผู้ใช้ "${username}" ถูกใช้งานแล้ว กรุณาตั้งชื่อใหม่`);
+            if (users.some(u => getEmail(u).toLowerCase() === email)) return fail('อีเมลนี้ถูกใช้สมัครสมาชิกแล้ว');
+
+            const newUser = {
+                username, email, password,
+                email_verified: false,
+                full_name: fullName || username,
+                role: 'user',
+                permissions: { ...DEFAULT_USER_PERMISSIONS },
+                created_at: new Date().toISOString()
+            };
+            users.push(newUser);
+            saveLocalUsersStore(users);
+            await syncUpsertUserToSupabase(newUser);
+            log('REGISTER', `สมัครสมาชิกใหม่ <${email}> (รอยืนยันอีเมล)`, newUser);
+            await beginVerification('register', newUser);
+        } finally {
+            if (btn) btn.disabled = false;
+        }
+    };
+
+    /* ================= 6) ลืมรหัสผ่าน: ยืนยันด้วยอีเมล (แทนการเทียบชื่อ-นามสกุล) ================= */
+    const forgotForm = $('auth-forgot-form');
+    if (forgotForm) {
+        forgotForm.innerHTML = `
+            <div class="bg-amber-50 border border-amber-200 rounded-xl p-3 text-amber-900 space-y-1">
+                <div class="font-bold">กู้คืน / ตั้งรหัสผ่านใหม่ด้วยอีเมล</div>
+                <p class="text-[11px]">กรอกชื่อผู้ใช้หรืออีเมลที่ลงทะเบียนไว้ ระบบจะส่งรหัสยืนยันไปที่อีเมลนั้น แล้วให้ตั้งรหัสผ่านใหม่</p>
+            </div>
+            <div>
+                <label class="block font-bold text-slate-700 mb-1">ชื่อผู้ใช้ หรือ อีเมล *</label>
+                <input type="text" id="forgot-username" required placeholder="กรอก Username หรือ Email ของคุณ..." class="w-full bg-slate-50 border border-slate-300 rounded-xl px-3.5 py-2 text-sm text-slate-900 focus:border-medical-600 focus:bg-white focus:outline-none">
+            </div>
+            <div id="forgot-msg-box" class="hidden p-2.5 rounded-xl font-semibold text-xs"></div>
+            <div class="flex items-center gap-2 pt-1">
+                <button type="button" onclick="switchAuthTab('LOGIN')" class="w-1/3 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold rounded-xl transition-colors">กลับไป Login</button>
+                <button type="submit" id="btn-auth-forgot-submit" class="w-2/3 py-2.5 bg-amber-500 hover:bg-amber-600 text-amber-950 font-bold text-sm rounded-xl shadow transition-all">ส่งรหัสยืนยันไปที่อีเมล</button>
+            </div>`;
+    }
+    window.handleAuthForgotPassword = async function (event) {
+        event.preventDefault();
+        const ident = ($('forgot-username')?.value || '').trim().toLowerCase();
+        const msgBox = $('forgot-msg-box');
+        const btn = $('btn-auth-forgot-submit');
+        const say = (t) => { if (msgBox) { msgBox.className = 'p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 font-semibold text-xs'; msgBox.textContent = t; } };
+        if (btn) btn.disabled = true;
+        try {
+            const users = await syncFetchAllUsers();
+            const target = users.find(u => String(u.username).toLowerCase() === ident || getEmail(u).toLowerCase() === ident);
+            if (!target) return say('ไม่พบบัญชีนี้ในระบบ');
+            if (!getEmail(target)) return say('บัญชีนี้ยังไม่มีอีเมลที่ลงทะเบียนไว้ กรุณาติดต่อ Admin เพื่อเพิ่มอีเมลหรือรีเซ็ตรหัสผ่าน');
+            log('RESET_REQUEST', 'ขอรีเซ็ตรหัสผ่านทางอีเมล', target);
+            await beginVerification('reset', target);
+        } finally {
+            if (btn) btn.disabled = false;
+        }
+    };
+
+    /* ================= 7) รองรับการกดลิงก์ยืนยันในอีเมล (Supabase redirect กลับมาพร้อม #access_token) ================= */
+    async function handleEmailLink() {
+        const h = new URLSearchParams(location.hash.replace(/^#/, ''));
+        if (!h.get('access_token') && !h.get('error_code')) return;
+        const clean = () => { try { history.replaceState(null, '', location.pathname + location.search); } catch (e) {} };
+
+        if (h.get('error_code')) {
+            clean();
+            showToast('ลิงก์ยืนยันหมดอายุหรือไม่ถูกต้อง กรุณาขอรหัสใหม่');
+            return;
+        }
+        const token = h.get('access_token');
+        clean();
+        const cfg = getSupabaseConfig();
+        try {
+            const res = await fetch(`${cfg.url}/auth/v1/user`, { headers: { apikey: cfg.key, Authorization: `Bearer ${token}` } });
+            if (!res.ok) throw new Error('bad token');
+            const au = await res.json();
+            const email = String(au.email || '').toLowerCase();
+            if (!email) throw new Error('no email');
+
+            const users = await syncFetchAllUsers();
+            const user = users.find(u => getEmail(u).toLowerCase() === email);
+            if (!user) { showToast('ไม่พบบัญชีที่ใช้อีเมลนี้ในระบบ'); return; }
+
+            let pending = null;
+            try { pending = JSON.parse(localStorage.getItem(PENDING_KEY) || 'null'); } catch (e) {}
+            const isReset = pending && pending.email === email && pending.purpose === 'reset' && Date.now() - pending.ts < 3600 * 1000;
+
+            if (isReset) {
+                showAuthGateScreen();
+                showVerifyPanel({ purpose: 'reset', email, username: user.username, proven: true });
+                return;
+            }
+            user.email_verified = true;
+            saveLocalUsersStore(users);
+            await syncUpsertUserToSupabase(user);
+            localStorage.removeItem(PENDING_KEY);
+            log('EMAIL_VERIFIED', `${email} (ผ่านลิงก์)`, user);
+            if (!currentLoggedInUser) {
+                showAuthGateScreen();
+                if ($('login-username')) $('login-username').value = user.username;
+            }
+            showToast('ยืนยันอีเมลสำเร็จ! กรุณาเข้าสู่ระบบ');
+        } catch (e) {
+            showToast('ตรวจสอบลิงก์ยืนยันไม่สำเร็จ กรุณาใช้รหัสตัวเลขแทน');
+        }
+    }
+    window.addEventListener('load', () => setTimeout(handleEmailLink, 1200));
+
+    /* ================= 8) หน้าจัดการสิทธิ์ (Admin): สถานะยืนยัน + ยืนยันให้ + เปลี่ยนอีเมลต้องยืนยันใหม่ ================= */
+    const prevRenderUM = window.renderUserManagementTable;
+    window.renderUserManagementTable = function () {
+        prevRenderUM.apply(this, arguments);
+        const rows = $('um-users-tbody')?.querySelectorAll(':scope > tr') || [];
+        usersDirectoryCache.forEach((u, i) => {
+            if (!getEmail(u)) return;
+            const holder = rows[i]?.querySelector('td')?.lastElementChild;
+            if (!holder) return;
+            const ok = isVerified(u);
+            const span = document.createElement('span');
+            span.className = 'flex items-center gap-1.5';
+            span.innerHTML = ok
+                ? `<span class="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[10px] font-bold">ยืนยันแล้ว</span>`
+                : `<span class="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[10px] font-bold">รอยืนยัน</span>
+                   <button type="button" onclick="adminForceVerify('${esc(u.username)}')" class="text-[10px] font-bold text-indigo-700 hover:underline">ยืนยันให้</button>`;
+            holder.appendChild(span);
+        });
+    };
+
+    window.adminForceVerify = async function (username) {
+        if (!currentLoggedInUser || currentLoggedInUser.role !== 'admin') return;
+        if (!confirm(`ยืนยันอีเมลของ "${username}" แทนผู้ใช้ (ใช้เมื่อระบบส่งอีเมลไม่ได้)?`)) return;
+        const u = usersDirectoryCache.find(x => x.username === username);
+        if (!u) return;
+        u.email_verified = true;
+        saveLocalUsersStore(usersDirectoryCache);
+        await syncUpsertUserToSupabase(u);
+        renderUserManagementTable();
+        showToast(`ยืนยันอีเมลของ ${username} แทนผู้ใช้แล้ว`);
+        log('ADMIN_VERIFY_EMAIL', username);
+    };
+
+    const prevSetEmail = window.adminSetUserEmail;
+    if (typeof prevSetEmail === 'function') {
+        window.adminSetUserEmail = async function (username) {
+            const before = usersDirectoryCache.find(x => x.username === username);
+            const oldEmail = before ? getEmail(before) : '';
+            await prevSetEmail.apply(this, arguments);
+            const u = usersDirectoryCache.find(x => x.username === username);
+            if (u && getEmail(u) !== oldEmail) {
+                u.email_verified = false;      // เปลี่ยนอีเมล = ต้องยืนยันใหม่
+                saveLocalUsersStore(usersDirectoryCache);
+                await syncUpsertUserToSupabase(u);
+                renderUserManagementTable();
+            }
+        };
+    }
+})();
+</script>
 <iframe id="hidden-print-frame" style="position: fixed; right: 0px; bottom: 0px; width: 0px; height: 0px; border: 0px;"></iframe>
 </body></html>
