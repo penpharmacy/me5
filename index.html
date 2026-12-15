@@ -9098,7 +9098,7 @@ Object.keys(tree).sort().forEach(l1Key => {
             return (AUTO_SUBTITLE.test(t) && rawData.length) ? buildScopeSubtitle(rawData, scopePreset) : t;
         }
 
-       function openSupabaseSaveModal() {
+      function openSupabaseSaveModal() {
             if (!hasUserPermission('supabaseSave')) {
                 showToast('คุณไม่มีสิทธิ์บันทึกขึ้นฐานข้อมูลและแชร์ลิงก์');
                 return;
@@ -9285,17 +9285,17 @@ Object.keys(tree).sort().forEach(l1Key => {
             });
             if (!res.ok) return localLogs;
             const rows = await res.json();
-            const map = {};
-            localLogs.forEach(item => { map[item.id] = item; });
-            (rows || []).forEach(r => {
-                const p = r.permissions || {};
-                if (p.id) map[p.id] = { ...p, created_at: p.created_at || r.created_at };
-            });
-            const merged = Object.values(map).sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
-            saveLocalActivityLogs(merged);
-            return merged;
-        } catch (e) {
-            return localLogs;
+    async function beginVerification(purpose, user) {
+        const email = getEmail(user).toLowerCase();
+        showVerifyPanel({ purpose, email, username: user.username });
+        setMsg('กำลังส่งอีเมลยืนยันไปยังกล่องจดหมายของคุณ...', 'info');
+        const r = await sendEmailCode(email, purpose);
+        if (r.ok) {
+            setMsg('ส่งอีเมลเรียบร้อยแล้ว! กรุณาเปิดอีเมลแล้วกดปุ่มยืนยันในจดหมาย (ตรวจสอบโฟลเดอร์ Spam ด้วย)', 'ok');
+            startCooldown();
+            log('VERIFY_SENT', `ส่งอีเมลยืนยันไป ${email} (${purpose})`, user);
+        } else {
+            setMsg(r.msg, 'err');
         }
     }
 
@@ -9468,7 +9468,7 @@ Object.keys(tree).sort().forEach(l1Key => {
         p.id = 'auth-verify-panel';
         p.className = 'hidden p-6 space-y-3.5 text-xs';
         p.innerHTML = `
-   <div class="bg-sky-50 border border-sky-200 rounded-xl p-3 space-y-1">
+              <div class="bg-sky-50 border border-sky-200 rounded-xl p-3 space-y-1">
                 <div id="vp-title" class="font-bold text-sky-950 text-sm">ยืนยันอีเมลของคุณ</div>
                 <p id="vp-desc" class="text-[11px] text-sky-900"></p>
             </div>
@@ -9540,7 +9540,7 @@ Object.keys(tree).sort().forEach(l1Key => {
     }
 
     async function beginVerification(purpose, user) {
- const email = getEmail(user).toLowerCase();
+        const email = getEmail(user).toLowerCase();
         showVerifyPanel({ purpose, email, username: user.username });
         setMsg('กำลังส่งอีเมลยืนยันไปยังกล่องจดหมายของคุณ...', 'info');
         const r = await sendEmailCode(email, purpose);
