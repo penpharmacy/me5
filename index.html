@@ -11454,5 +11454,79 @@ function togglePasswordVisibility(inputId, btnEl) {
     }
 })();
 </script>
+    P3
+ · HTML
+<!-- ส่วนที่ 3: ตัวช่วยเติมช่องอีเมลในฟอร์มสมัคร + ปุ่มความเคลื่อนไหวผู้ใช้ ให้ปรากฏแน่นอน (ทำซ้ำได้ ไม่สร้างซ้ำ) -->
+<script>
+(function () {
+    'use strict';
+    const $ = (id) => document.getElementById(id);
+ 
+    function ensureUi() {
+        try {
+            // 1) ช่องอีเมลในฟอร์มสมัคร (วางต่อจากช่องชื่อ-นามสกุล)
+            const regName = $('reg-fullname');
+            if (regName && !$('reg-email')) {
+                const wrap = document.createElement('div');
+                wrap.id = 'reg-email-wrap';
+                wrap.innerHTML = `
+                    <label class="block font-bold text-slate-700 mb-1">อีเมล (Email) *</label>
+                    <input type="email" id="reg-email" required autocomplete="email" placeholder="เช่น name@hospital.go.th" class="w-full bg-slate-50 border border-slate-300 rounded-xl px-3.5 py-2 text-sm text-slate-900 focus:border-medical-600 focus:bg-white focus:outline-none">`;
+                regName.parentElement.insertAdjacentElement('afterend', wrap);
+            }
+ 
+            // 2) ปุ่ม "ความเคลื่อนไหวผู้ใช้" บนแถบหัว (เห็นเฉพาะ Admin)
+            const isAdm = !!(currentLoggedInUser && currentLoggedInUser.role === 'admin') && !isSharedViewerMode;
+            let b = $('btn-admin-activity');
+            if (!b) {
+                const anchor = $('btn-admin-users') || $('btn-top-logout');
+                if (anchor) {
+                    b = document.createElement('button');
+                    b.id = 'btn-admin-activity';
+                    b.type = 'button';
+                    b.onclick = () => window.openActivityLogModal && window.openActivityLogModal();
+                    b.title = 'ดูประวัติการเข้าใช้งานและความเคลื่อนไหวของผู้ใช้';
+                    b.className = 'hidden inline-flex items-center gap-1.5 px-3 py-2 text-xs font-bold text-teal-800 bg-teal-50 hover:bg-teal-100 border border-teal-200 rounded-xl transition-colors';
+                    b.innerHTML = '<i data-lucide="activity" class="w-3.5 h-3.5"></i><span>ความเคลื่อนไหวผู้ใช้</span>';
+                    anchor.insertAdjacentElement(anchor.id === 'btn-admin-users' ? 'afterend' : 'beforebegin', b);
+                    if (typeof lucide !== 'undefined') lucide.createIcons();
+                }
+            }
+            if (b) b.classList.toggle('hidden', !isAdm);
+ 
+            // 3) ปุ่มเปิดดูความเคลื่อนไหวในหน้า "จัดการสิทธิ์ผู้ใช้" ด้วย
+            const um = $('user-management-modal');
+            if (um && !$('btn-um-open-activity')) {
+                const closeBtn = um.querySelector('.border-t.bg-slate-50 button');
+                if (closeBtn) {
+                    const ub = document.createElement('button');
+                    ub.id = 'btn-um-open-activity';
+                    ub.type = 'button';
+                    ub.className = 'px-4 py-2 mr-2 bg-teal-700 hover:bg-teal-800 text-white font-bold rounded-xl text-xs';
+                    ub.textContent = '📈 ดูความเคลื่อนไหวผู้ใช้';
+                    ub.onclick = () => window.openActivityLogModal && window.openActivityLogModal();
+                    closeBtn.parentElement.insertBefore(ub, closeBtn);
+                }
+            }
+        } catch (e) { console.warn('ensureUi:', e); }
+    }
+ 
+    ensureUi();
+    document.addEventListener('DOMContentLoaded', ensureUi);
+    window.addEventListener('load', ensureUi);
+    [800, 2500, 5000].forEach(t => setTimeout(ensureUi, t));
+ 
+    ['applyUserPermissionsToUI', 'switchAuthTab', 'showAuthGateScreen'].forEach(name => {
+        const o = window[name];
+        if (typeof o !== 'function') return;
+        window[name] = function () {
+            const r = o.apply(this, arguments);
+            ensureUi();
+            return r;
+        };
+    });
+    console.log('[ME] ส่วนเสริมอีเมล/ยืนยันอีเมล/ความเคลื่อนไหว โหลดแล้ว');
+})();
+</script>
 <iframe id="hidden-print-frame" style="position: fixed; right: 0px; bottom: 0px; width: 0px; height: 0px; border: 0px;"></iframe>
 </body></html>
