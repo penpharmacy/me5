@@ -9275,7 +9275,7 @@ Object.keys(tree).sort().forEach(l1Key => {
 
     let _cachedActivityLogs = [];
 
-    async function fetchAllActivityLogs() {
+
         const localLogs = getLocalActivityLogs();
         const cfg = typeof getSupabaseConfig === 'function' ? getSupabaseConfig() : null;
         if (!cfg || !cfg.isReady) return localLogs;
