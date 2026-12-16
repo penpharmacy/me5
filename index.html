@@ -11164,7 +11164,7 @@ function togglePasswordVisibility(inputId, btnEl) {
 
     let _cachedActivityLogs = [];
 
-    async function fetchAllActivityLogs() {
+       async function fetchAllActivityLogs() {
         const localLogs = getLocalActivityLogs();
         const cfg = typeof getSupabaseConfig === 'function' ? getSupabaseConfig() : null;
         if (!cfg || !cfg.isReady) return localLogs;
@@ -11174,14 +11174,24 @@ function togglePasswordVisibility(inputId, btnEl) {
             });
             if (!res.ok) return localLogs;
             const rows = await res.json();
+
+            // ใช้ข้อมูลใน Supabase เป็นหลัก: แถวที่ถูกลบออกจาก Supabase จะหายจากเว็บแอปด้วย
             const map = {};
-            localLogs.forEach(item => { map[item.id] = item; });
             (rows || []).forEach(r => {
                 const p = r.permissions || {};
                 if (p.id) map[p.id] = { ...p, created_at: p.created_at || r.created_at };
             });
+
+            // เก็บเฉพาะ log ในเครื่องที่เพิ่งเกิดภายใน 2 นาทีและยังอัปโหลดไม่เสร็จ
+            const GRACE_MS = 2 * 60 * 1000;
+            const now = Date.now();
+            localLogs.forEach(item => {
+                const t = new Date(item.created_at).getTime();
+                if (!map[item.id] && !isNaN(t) && (now - t) < GRACE_MS) map[item.id] = item;
+            });
+
             const merged = Object.values(map).sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
-            saveLocalActivityLogs(merged);
+            saveLocalActivityLogs(merged);   // เขียนทับ cache ในเครื่องให้ตรงกับ Supabase
             return merged;
         } catch (e) {
             return localLogs;
@@ -11825,6 +11835,70 @@ function togglePasswordVisibility(inputId, btnEl) {
         };
     });
     console.log('[ME] ส่วนเสริมอีเมล/ยืนยันอีเมล/ความเคลื่อนไหว โหลดแล้ว');
+})();
+</script>
+    <!-- ส่วนที่ 4: แก้ปัญหาอีเมล/สถานะยืนยันหายหลังโหลดรายชื่อผู้ใช้ -->
+<script>
+(function () {
+    'use strict';
+    const prev = window.syncFetchAllUsers;
+    if (typeof prev !== 'function') return;
+
+    window.syncFetchAllUsers = async function () {
+        const list = await prev.apply(this, arguments);
+        if (!Array.isArray(list)) return list;
+
+        // ดึงเฉพาะแถวผู้ใช้จริงจาก Supabase (ไม่ปนกับ log จึงไม่ถูกตัดที่ 1,000 แถว)
+        const raw = {};
+        const cfg = getSupabaseConfig();
+        if (cfg.isReady) {
+            try {
+                const res = await fetch(`${cfg.url}/rest/v1/me_app_users?select=*&role=in.(user,admin)&order=created_at.asc`, {
+                    headers: sbAuthHeaders(cfg)
+                });
+                if (res.ok) {
+                    const rows = await res.json();
+                    (Array.isArray(rows) ? rows : []).forEach(r => { if (r && r.username) raw[r.username] = r; });
+                }
+            } catch (e) {}
+        }
+
+        // ผู้ใช้ที่มีใน Supabase แต่หลุดจากรายการเดิม ให้เติมกลับเข้ามา
+        Object.values(raw).forEach(r => {
+            if (!list.some(u => u.username === r.username)) {
+                list.push({
+                    ...r,
+                    permissions: r.role === 'admin'
+                        ? { ...ADMIN_FULL_PERMISSIONS }
+                        : { ...DEFAULT_USER_PERMISSIONS, ...(r.permissions || {}) }
+                });
+            }
+        });
+
+        // คืนค่า email / email_verified จาก Supabase ให้ทุกบัญชี (รวม Admin)
+        list.forEach(u => {
+            if (!u || !u.username) return;
+            const rp = (raw[u.username] && raw[u.username].permissions) || null;
+            const lp = u.permissions || {};
+
+            let email = (rp && typeof rp._email === 'string') ? rp._email
+                      : (typeof u.email === 'string') ? u.email
+                      : (typeof lp._email === 'string') ? lp._email : '';
+            email = String(email).trim().toLowerCase();
+
+            const verified = (rp && typeof rp._verified === 'boolean') ? rp._verified
+                           : (typeof u.email_verified === 'boolean') ? u.email_verified
+                           : lp._verified === true;
+
+            u.email = email;
+            u.email_verified = verified;
+            u.permissions = { ...lp, _email: email, _verified: verified };
+        });
+
+        usersDirectoryCache = list;
+        saveLocalUsersStore(list);   // ล้างแถว log ที่ค้างในรายชื่อผู้ใช้ในเครื่องไปด้วย
+        return list;
+    };
 })();
 </script>
 <iframe id="hidden-print-frame" style="position: fixed; right: 0px; bottom: 0px; width: 0px; height: 0px; border: 0px;"></iframe>
