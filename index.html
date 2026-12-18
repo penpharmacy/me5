@@ -11645,25 +11645,25 @@ function togglePasswordVisibility(inputId, btnEl) {
             const user = users.find(u => getEmail(u).toLowerCase() === email);
             if (!user) { showToast('ไม่พบบัญชีที่ใช้อีเมลนี้ในระบบ'); return; }
 
-            let pending = null;
-            try { pending = JSON.parse(localStorage.getItem(PENDING_KEY) || 'null'); } catch (e) {}
-            const isReset = pending && pending.email === email && pending.purpose === 'reset' && Date.now() - pending.ts < 3600 * 1000;
+           let pending = null;
+try { pending = JSON.parse(localStorage.getItem(PENDING_KEY) || 'null'); } catch (e) {}
+const wasReset = !!(pending && pending.email === email && pending.purpose === 'reset');
 
-            if (isReset) {
-                showAuthGateScreen();
-                showVerifyPanel({ purpose: 'reset', email, username: user.username, proven: true });
-                return;
-            }
-            user.email_verified = true;
-            saveLocalUsersStore(users);
-            await syncUpsertUserToSupabase(user);
-            localStorage.removeItem(PENDING_KEY);
-            log('EMAIL_VERIFIED', `${email} (ผ่านลิงก์)`, user);
-                      if (!currentLoggedInUser) {
-                showAuthGateScreen();
-                if ($('login-username')) $('login-username').value = user.username;
-            }
-            showToast('ยืนยันอีเมลสำเร็จ! กรุณาเข้าสู่ระบบ');
+// ลิงก์ผ่านแล้ว = พิสูจน์ความเป็นเจ้าของอีเมล → ยืนยันอีเมลให้ทันที
+user.email_verified = true;
+saveLocalUsersStore(users);
+await syncUpsertUserToSupabase(user);
+localStorage.removeItem(PENDING_KEY);
+log('EMAIL_VERIFIED', `${email} (ผ่านลิงก์)`, user);
+
+// แสดงฟอร์มตั้งรหัสผ่านใหม่เสมอ (ถ้าไม่ต้องการเปลี่ยน กด "กลับหน้า Login")
+showAuthGateScreen();
+showVerifyPanel({ purpose: 'reset', email, username: user.username, proven: true });
+if (!wasReset) {
+    $('vp-title').textContent = 'ยืนยันอีเมลสำเร็จ';
+    $('vp-desc').innerHTML = `ยืนยันอีเมล <b>${esc(maskEmail(email))}</b> แล้ว หากลืมรหัสผ่านให้ตั้งรหัสใหม่ด้านล่าง หรือกด "กลับหน้า Login" หากไม่ต้องการเปลี่ยน`;
+}
+return;
         } catch (e) {
             showToast('ตรวจสอบลิงก์ยืนยันไม่สำเร็จ กรุณากดส่งอีเมลใหม่อีกครั้ง');
         }
