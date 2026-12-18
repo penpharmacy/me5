@@ -11901,6 +11901,53 @@ return;
     };
 })();
 </script>
+    <script>
+(function () {
+    'use strict';
+    window.syncUpsertUserToSupabase = async function (u) {
+        const cfg = getSupabaseConfig();
+        if (!cfg.isReady || !u) return false;
+
+        const isSystem = u.username === '__system_theme_config__';
+        const em = String((u.email || (u.permissions && u.permissions._email) || '')).trim().toLowerCase();
+        const verified = (typeof u.email_verified === 'boolean')
+            ? u.email_verified
+            : !!(u.permissions && u.permissions._verified === true);
+
+        const perms = (isSystem || !em)
+            ? (u.permissions || DEFAULT_USER_PERMISSIONS)
+            : { ...(u.permissions || {}), _email: em, _verified: verified };
+
+        try {
+            const res = await fetch(`${cfg.url}/rest/v1/me_app_users?on_conflict=username`, {
+                method: 'POST',
+                headers: sbAuthHeaders(cfg, {
+                    'Content-Type': 'application/json',
+                    'Prefer': 'resolution=merge-duplicates,return=minimal'
+                }),
+                body: JSON.stringify({
+                    username: u.username,
+                    password: u.password,
+                    full_name: u.full_name || u.username,
+                    role: u.role || 'user',
+                    permissions: perms
+                })
+            });
+            if (!res.ok) {
+                const t = await res.text();
+                console.error('Supabase upsert failed:', res.status, t);
+                showToast('บันทึกขึ้นฐานข้อมูลไม่สำเร็จ (' + res.status + ') กรุณารัน SQL เปิดสิทธิ์ update ใน Supabase');
+                return false;
+            }
+            return true;
+        } catch (e) {
+            console.error(e);
+            showToast('เชื่อมต่อฐานข้อมูลไม่ได้ รหัสผ่านใหม่อาจยังไม่ถูกบันทึก');
+            return false;
+        }
+    };
+})();
+</script>
 <iframe id="hidden-print-frame" style="position: fixed; right: 0px; bottom: 0px; width: 0px; height: 0px; border: 0px;"></iframe>
 </body></html>
 
