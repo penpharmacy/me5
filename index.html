@@ -10248,22 +10248,32 @@ function togglePasswordVisibility(inputId, btnEl) {
             showToast(`บันทึกสิทธิ์ของ ${username} เรียบร้อยแล้ว`);
         }
 
-        async function adminDeleteUser(username) {
-            if (username === 'admin') return;
-            usersDirectoryCache = usersDirectoryCache.filter(u => u.username !== username);
-            saveLocalUsersStore(usersDirectoryCache);
-            const cfg = getSupabaseConfig();
-            if (cfg.isReady) {
-                try {
-                    await fetch(`${cfg.url}/rest/v1/me_app_users?username=eq.${encodeURIComponent(username)}`, {
-                        method: 'DELETE',
-                        headers: sbAuthHeaders(cfg)
-                    });
-                } catch (e) {}
+       async function adminDeleteUser(username) {
+    if (username === 'admin') return;
+    const cfg = getSupabaseConfig();
+    let remoteOk = true;
+    if (cfg.isReady) {
+        try {
+            const res = await fetch(`${cfg.url}/rest/v1/me_app_users?username=eq.${encodeURIComponent(username)}`, {
+                method: 'DELETE',
+                headers: sbAuthHeaders(cfg, { 'Prefer': 'return=representation' })
+            });
+            if (!res.ok) remoteOk = false;
+            else {
+                const deleted = await res.json();
+                if (!Array.isArray(deleted) || deleted.length === 0) remoteOk = false;
             }
-            renderUserManagementTable();
-            showToast(`ลบบัญชีผู้ใช้ ${username} เรียบร้อยแล้ว`);
-        }
+        } catch (e) { remoteOk = false; }
+    }
+    if (!remoteOk) {
+        showToast('ลบบน Supabase ไม่สำเร็จ (ยังไม่มีสิทธิ์ DELETE) บัญชีจึงยังไม่ถูกลบ');
+        return;
+    }
+    usersDirectoryCache = usersDirectoryCache.filter(u => u.username !== username);
+    saveLocalUsersStore(usersDirectoryCache);
+    renderUserManagementTable();
+    showToast(`ลบบัญชีผู้ใช้ ${username} เรียบร้อยแล้ว`);
+}
 
         // --- 14. ADMIN THEME & APPEARANCE STUDIO (LOGIN & MAIN WORKSPACE) ---
         const DEFAULT_APP_THEME_CONFIG = {
