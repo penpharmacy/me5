@@ -11645,7 +11645,7 @@ function togglePasswordVisibility(inputId, btnEl) {
             const user = users.find(u => getEmail(u).toLowerCase() === email);
             if (!user) { showToast('ไม่พบบัญชีที่ใช้อีเมลนี้ในระบบ'); return; }
 
-           let pending = null;
+       let pending = null;
 try { pending = JSON.parse(localStorage.getItem(PENDING_KEY) || 'null'); } catch (e) {}
 const wasReset = !!(pending && pending.email === email && pending.purpose === 'reset');
 
@@ -11656,12 +11656,19 @@ await syncUpsertUserToSupabase(user);
 localStorage.removeItem(PENDING_KEY);
 log('EMAIL_VERIFIED', `${email} (ผ่านลิงก์)`, user);
 
-// แสดงฟอร์มตั้งรหัสผ่านใหม่เสมอ (ถ้าไม่ต้องการเปลี่ยน กด "กลับหน้า Login")
 showAuthGateScreen();
-showVerifyPanel({ purpose: 'reset', email, username: user.username, proven: true });
-if (!wasReset) {
-    $('vp-title').textContent = 'ยืนยันอีเมลสำเร็จ';
-    $('vp-desc').innerHTML = `ยืนยันอีเมล <b>${esc(maskEmail(email))}</b> แล้ว หากลืมรหัสผ่านให้ตั้งรหัสใหม่ด้านล่าง หรือกด "กลับหน้า Login" หากไม่ต้องการเปลี่ยน`;
+
+if (wasReset) {
+    // เฉพาะกรณีกด "ลืมรหัสผ่าน" เท่านั้น ถึงจะให้ตั้งรหัสผ่านใหม่
+    showVerifyPanel({ purpose: 'reset', email, username: user.username, proven: true });
+} else {
+    // สมัครใหม่ / ล็อกอินครั้งแรก → ยืนยันอีเมลแล้วกลับไปหน้า Login ต่อได้เลย
+    clearInterval(cooldownTimer);
+    VS = null;
+    switchAuthTab('LOGIN');
+    if ($('login-username')) $('login-username').value = user.username;
+    $('login-password')?.focus();
+    showToast('ยืนยันอีเมลสำเร็จแล้ว กรุณาเข้าสู่ระบบด้วยรหัสผ่านของคุณ');
 }
 return;
         } catch (e) {
