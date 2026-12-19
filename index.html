@@ -11965,6 +11965,90 @@ return;
     };
 })();
 </script>
+    <!-- ส่วนที่ 5: ให้ Supabase เป็นข้อมูลจริงเพียงแหล่งเดียว (ทุกเครื่องเห็นตรงกัน) -->
+<script>
+(function () {
+    'use strict';
+    const prevChain = window.syncFetchAllUsers;
+
+    // 1) โหลดผู้ใช้จาก Supabase เป็นหลัก ไม่รวมกับข้อมูลค้างในเครื่อง และไม่อัปโหลดข้อมูลเก่ากลับขึ้นไป
+    window.syncFetchAllUsers = async function () {
+        const cfg = getSupabaseConfig();
+        if (!cfg.isReady) return prevChain.apply(this, arguments);
+        try {
+            const res = await fetch(`${cfg.url}/rest/v1/me_app_users?select=*&role=in.(user,admin)&order=created_at.asc`, {
+                headers: sbAuthHeaders(cfg),
+                cache: 'no-store'
+            });
+            if (!res.ok) throw new Error('HTTP ' + res.status);
+            const rows = await res.json();
+            if (!Array.isArray(rows)) throw new Error('bad response');
+
+            const list = rows
+                .filter(r => r && r.username && !String(r.username).startsWith('__'))
+                .map(r => {
+                    const lp = r.permissions || {};
+                    const email = String(lp._email || '').trim().toLowerCase();
+                    const verified = lp._verified === true;
+                    return {
+                        ...r,
+                        email,
+                        email_verified: verified,
+                        permissions: r.role === 'admin'
+                            ? { ...ADMIN_FULL_PERMISSIONS, _email: email, _verified: verified }
+                            : { ...DEFAULT_USER_PERMISSIONS, ...lp, _email: email, _verified: verified }
+                    };
+                });
+
+            // ถ้าไม่มี admin ในฐานข้อมูลเลย ให้สร้างบัญชีเริ่มต้นครั้งเดียว
+            if (!list.some(u => u.username === 'admin')) {
+                const defaultAdmin = {
+                    username: 'admin',
+                    password: 'admin1234',
+                    full_name: 'ผู้ดูแลระบบหลัก (Admin)',
+                    role: 'admin',
+                    permissions: { ...ADMIN_FULL_PERMISSIONS }
+                };
+                list.unshift(defaultAdmin);
+                await window.syncUpsertUserToSupabase(defaultAdmin);
+            }
+
+            saveLocalUsersStore(list);   // เขียนทับของเก่าในเครื่องให้ตรงกับฐานข้อมูล
+            usersDirectoryCache = list;
+            return list;
+        } catch (e) {
+            // ต่ออินเทอร์เน็ต/Supabase ไม่ได้เท่านั้น ถึงใช้ข้อมูลในเครื่องชั่วคราว
+            return prevChain.apply(this, arguments);
+        }
+    };
+
+    // 2) ตรวจ session ที่ค้างอยู่ ถ้าบัญชีถูกลบหรือเปลี่ยนรหัสผ่านจากเครื่องอื่น ให้ออกจากระบบทันที
+    //    และอัปเดตสิทธิ์/ชื่อ/อีเมลล่าสุดจากฐานข้อมูล
+    let validating = false;
+    async function validateSession() {
+        if (validating || !currentLoggedInUser || isSharedViewerMode) return;
+        validating = true;
+        try {
+            const users = await window.syncFetchAllUsers();
+            const fresh = users.find(u => u.username === currentLoggedInUser.username);
+            if (!fresh || fresh.password !== currentLoggedInUser.password) {
+                handleAuthLogout();
+                showToast('บัญชีนี้ถูกลบหรือเปลี่ยนรหัสผ่านแล้ว กรุณาเข้าสู่ระบบใหม่');
+                return;
+            }
+            currentLoggedInUser = fresh;
+            sessionStorage.setItem('me_active_session_user', JSON.stringify(fresh));
+            applyUserPermissionsToUI();
+        } finally {
+            validating = false;
+        }
+    }
+
+    window.addEventListener('load', () => setTimeout(validateSession, 1500));
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) validateSession(); });
+    setInterval(validateSession, 60000);
+})();
+</script>
 <iframe id="hidden-print-frame" style="position: fixed; right: 0px; bottom: 0px; width: 0px; height: 0px; border: 0px;"></iframe>
 </body></html>
 
