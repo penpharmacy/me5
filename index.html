@@ -12049,6 +12049,109 @@ return;
     setInterval(validateSession, 60000);
 })();
 </script>
+    <!-- ส่วนที่ 6: ยืนยันก่อนลบผู้ใช้ -->
+<script>
+(function () {
+    'use strict';
+    const $ = (id) => document.getElementById(id);
+    const esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    let pendingDeleteUsername = null;
+
+    function buildModal() {
+        if ($('um-confirm-delete-modal')) return;
+        const m = document.createElement('div');
+        m.id = 'um-confirm-delete-modal';
+        m.className = 'fixed inset-0 z-[90] hidden bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4 no-print';
+        m.innerHTML = `
+            <div class="bg-white rounded-2xl max-w-md w-full shadow-2xl border border-slate-200 overflow-hidden p-5 space-y-4 text-xs">
+                <div class="flex items-start gap-3">
+                    <div class="p-2.5 bg-rose-100 text-rose-700 rounded-xl shrink-0 text-lg leading-none">🗑</div>
+                    <div class="space-y-1">
+                        <h4 class="font-bold text-slate-900 text-sm">ยืนยันการลบบัญชีผู้ใช้</h4>
+                        <p id="um-confirm-delete-desc" class="text-slate-600 leading-relaxed"></p>
+                    </div>
+                </div>
+                <div class="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
+                    <button type="button" id="um-confirm-delete-cancel" class="px-4 py-2 font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-xl">ยกเลิก</button>
+                    <button type="button" id="um-confirm-delete-ok" class="px-4 py-2 font-bold text-white bg-rose-600 hover:bg-rose-700 rounded-xl shadow-sm">ยืนยันลบถาวร</button>
+                </div>
+            </div>`;
+        document.body.appendChild(m);
+        $('um-confirm-delete-cancel').onclick = closeConfirm;
+        $('um-confirm-delete-ok').onclick = runConfirmedDelete;
+        m.addEventListener('click', (e) => { if (e.target === m) closeConfirm(); });
+        document.addEventListener('keydown', (e) => {
+            if (e.key === 'Escape' && !m.classList.contains('hidden')) closeConfirm();
+        });
+    }
+
+    function closeConfirm() {
+        pendingDeleteUsername = null;
+        $('um-confirm-delete-modal')?.classList.add('hidden');
+    }
+
+    async function runConfirmedDelete() {
+        const username = pendingDeleteUsername;
+        const btn = $('um-confirm-delete-ok');
+        if (!username) return closeConfirm();
+        if (btn) btn.disabled = true;
+        try {
+            closeConfirm();
+            await doDeleteUser(username);
+        } finally {
+            if (btn) btn.disabled = false;
+        }
+    }
+
+    // ตรรกะลบจริง (เหมือนเดิมทุกประการ)
+    async function doDeleteUser(username) {
+        if (username === 'admin') return;
+        const cfg = getSupabaseConfig();
+        let remoteOk = true;
+        if (cfg.isReady) {
+            try {
+                const res = await fetch(`${cfg.url}/rest/v1/me_app_users?username=eq.${encodeURIComponent(username)}`, {
+                    method: 'DELETE',
+                    headers: sbAuthHeaders(cfg, { 'Prefer': 'return=representation' })
+                });
+                if (!res.ok) remoteOk = false;
+                else {
+                    const deleted = await res.json();
+                    if (!Array.isArray(deleted) || deleted.length === 0) remoteOk = false;
+                }
+            } catch (e) { remoteOk = false; }
+        }
+        if (!remoteOk) {
+            showToast('ลบบน Supabase ไม่สำเร็จ (ยังไม่มีสิทธิ์ DELETE) บัญชีจึงยังไม่ถูกลบ');
+            return;
+        }
+        usersDirectoryCache = usersDirectoryCache.filter(u => u.username !== username);
+        saveLocalUsersStore(usersDirectoryCache);
+        renderUserManagementTable();
+        showToast(`ลบบัญชีผู้ใช้ ${username} เรียบร้อยแล้ว`);
+        if (typeof window.logActivity === 'function') {
+            window.logActivity('ADMIN_USER_UPDATE', `ลบบัญชีผู้ใช้: ${username}`);
+        }
+    }
+
+    // แทนที่ฟังก์ชันที่ปุ่ม "ลบผู้ใช้" เรียกใช้ → เปิดหน้าต่างถามก่อน
+    window.adminDeleteUser = function (username) {
+        if (!currentLoggedInUser || currentLoggedInUser.role !== 'admin') {
+            showToast('เฉพาะผู้ดูแลระบบ (Admin) เท่านั้นที่ลบผู้ใช้ได้');
+            return;
+        }
+        if (username === 'admin') return;
+        const u = (usersDirectoryCache || []).find(x => x.username === username);
+        buildModal();
+        pendingDeleteUsername = username;
+        const name = u ? (u.full_name || u.username) : username;
+        $('um-confirm-delete-desc').innerHTML =
+            `ต้องการลบบัญชี <strong class="text-slate-900">"${esc(name)}"</strong> (<span class="font-mono">@${esc(username)}</span>) ออกจากระบบถาวรหรือไม่?<br>` +
+            `<span class="text-rose-600">ลบแล้วกู้คืนไม่ได้ และผู้ใช้นี้จะเข้าสู่ระบบไม่ได้อีก</span>`;
+        $('um-confirm-delete-modal').classList.remove('hidden');
+    };
+})();
+</script>
 <iframe id="hidden-print-frame" style="position: fixed; right: 0px; bottom: 0px; width: 0px; height: 0px; border: 0px;"></iframe>
 </body></html>
 
